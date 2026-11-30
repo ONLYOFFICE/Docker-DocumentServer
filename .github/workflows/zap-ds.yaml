@@ -2,7 +2,7 @@
 name: Scanning DocumentServer with ZAP
 
 run-name: > 
-      ZAP DocumentServer ver: ${{ github.event.inputs.version }} from branch: ${{ github.event.inputs.branch }}
+      ZAP ${{ github.event.inputs.edition }} DocumentServer ver: ${{ github.event.inputs.version }} from branch: ${{ github.event.inputs.branch }}
 
 on:
   workflow_dispatch:
@@ -11,10 +11,21 @@ on:
         description: 'Set DocumentServer version that will be deployed'
         type: string
         required: true
+      edition:
+        description: 'DocumentServer edition to scan'
+        type: choice
+        options:
+          - community
+          - enterprise
+          - developer
+        required: true
       branch:
         description: 'The branch from which the scan will be performed'
         type: string
         required: true
+env:
+  EDITION_SUFFIX: ${{ github.event.inputs.edition == 'enterprise' && '-ee' || github.event.inputs.edition == 'developer' && '-de' || '' }}
+
 jobs:
   zap:
     name: "Zap scanning DocumentServer"
@@ -49,8 +60,22 @@ jobs:
                            -p 80:80 \
                            -p 443:443 \
                            -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
-                           onlyoffice/4testing-documentserver:${TAG}
-           sleep 60
+                           "onlyoffice/4testing-documentserver${EDITION_SUFFIX}:${TAG}"
+
+           # EE/DE initialize the bundled PostgreSQL, Redis and RabbitMQ first: wait until Docs is up
+           for attempt in $(seq 1 60); do
+             if curl -fsk https://localhost/healthcheck | grep -q true; then
+               echo "DocumentServer is ready"
+               break
+             fi
+             if [ "${attempt}" -eq 60 ]; then
+               echo "DocumentServer did not start in 10 minutes" >&2
+               sudo docker logs --tail 300 ${CONTAINER_NAME} || true
+               exit 1
+             fi
+             sleep 10
+           done
+
            sudo docker exec ${CONTAINER_NAME} sudo supervisorctl start ds:example
            LOCAL_IP=$(hostname -I | awk '{print $1}')
            echo "local-ip=${LOCAL_IP}" >> "$GITHUB_OUTPUT"
