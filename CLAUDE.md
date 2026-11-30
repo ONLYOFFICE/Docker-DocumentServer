@@ -22,7 +22,8 @@ config/supervisor/ds.conf.enterprise — Group config with adminpanel included (
 tests/                  — Integration tests: test.sh + compose configs (DB/AMQP/SSL matrix), smoke.py, lifecycle.sh (entrypoint secrets/upgrade/timeout scenarios)
 fonts/                  — Extra fonts copied into /usr/share/fonts/truetype/ at build time (placeholder only)
 oracle/                 — Oracle SQLPlus wrapper (EE/DE only)
-.github/workflows/      — CI: 4testing-build (bake + smoke), docker-tests (weekly test matrix), stable-build, secure-rebuild, Trivy/ZAP scans
+.github/workflows/      — CI: 4testing-build (bake + smoke + Trivy), docker-tests (weekly test matrix), stable-build, secure-rebuild, ZAP scan
+.github/workflows/trivy-ds.yml — Trivy scan of the multi-arch images of all editions after make-images (release/hotfix; amd64, or arm64 when only arm64 is built): public counts only, findings to code scanning; the ga-common Telegram digest reads the "Trivy <tag> (<branch>)" annotation of the "Scan" job, keep in sync; pin in TRIVY_VERSION, accepted findings in .github/trivyignore.yaml
 .github/scripts/smoke.py — Smoke tests run against built images by 4testing-build and secure-rebuild
 .gitea/workflows/shellcheck.yml — ShellCheck of run-document-server.sh on PRs
 ```

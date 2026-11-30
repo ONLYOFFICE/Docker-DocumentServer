@@ -1,60 +1,163 @@
----
 name: Scan DocumentServer with Trivy
 
-run-name: >-
-  Trivy scan for ${{ github.event.inputs.edition }} DocumentServer image version: ${{ github.event.inputs.version }}
+run-name: Trivy scan ${{ inputs.tag }}
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: 'DocumentServer image version to scan'
-        type: string
+      tag:
+        description: 'DocumentServer image tag to scan (multi-arch, e.g. 10.0.5.14)'
         required: true
-      edition:
-        description: 'DocumentServer edition to scan'
-        type: choice
-        options:
-          - community
-          - developer
+        type: string
+      editions:
+        description: 'Editions to scan (JSON array)'
+        required: false
+        default: '["community","developer","enterprise"]'
+        type: string
+      platform:
+        description: 'Platform of the multi-arch tag to scan'
+        required: false
+        default: linux/amd64
+        type: string
+      trivy_version:
+        description: 'Trivy version (default: the pinned one)'
+        required: false
+        type: string
+
+  workflow_call:
+    inputs:
+      tag:
+        description: 'DocumentServer image tag to scan (multi-arch)'
+        required: true
+        type: string
+      editions:
+        description: 'Editions to scan (JSON array)'
+        required: false
+        default: '["community","developer","enterprise"]'
+        type: string
+      platform:
+        description: 'Platform of the multi-arch tag to scan'
+        required: false
+        default: linux/amd64
+        type: string
+    secrets:
+      DOCKER_HUB_USERNAME:
+        required: true
+      DOCKER_HUB_ACCESS_TOKEN:
         required: true
 
-env:
-  TAG: ${{ github.event.inputs.version }}
-  EDITION_SUFFIX: ${{ github.event.inputs.edition == 'developer' && '-de' || '' }}
+permissions:
+  contents: read
+  security-events: write
 
 jobs:
-  trivy:
-    name: Scan DocumentServer image
+  scan:
+    # The ga-common Telegram digest finds this job by the "Scan" name.
+    name: Scan ${{ inputs.tag }}
     runs-on: ubuntu-latest
+    # The scan is informational: a scanner or registry failure must not fail the calling build.
+    continue-on-error: true
+    env:
+      IMAGE_PREFIX: onlyoffice/4testing-documentserver
+      DOCKER_TAG: ${{ inputs.tag }}
+      EDITIONS: ${{ inputs.editions }}
+      PLATFORM: ${{ inputs.platform }}
+      BRANCH: ${{ github.ref_name }}
+      # Bump occasionally to a release that has been out for a while; never v0.69.4-v0.69.6 (GHSA-69fq-xp46-6x23).
+      TRIVY_VERSION: ${{ inputs.trivy_version || 'v0.72.0' }}
+      IGNORE_FILE: .github/trivyignore.yaml
     steps:
-      - name: Create directory for scan results
-        run: mkdir -p trivy-results
-
-      - name: Scan image vulnerabilities
-        # Check CVEs.
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          image-ref: onlyoffice/4testing-documentserver${{ env.EDITION_SUFFIX }}:${{ env.TAG }}
-          format: table
-          output: trivy-results/vulnerabilities.txt
-          scanners: vuln
-          exit-code: '0'
+          persist-credentials: false
 
-      - name: Scan image secrets
-        # Check keys, tokens, and passwords.
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - name: Login to Docker Hub
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
-          image-ref: onlyoffice/4testing-documentserver${{ env.EDITION_SUFFIX }}:${{ env.TAG }}
-          format: table
-          output: trivy-results/secrets.txt
-          scanners: secret
-          exit-code: '0'
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
 
-      - name: Upload Trivy scan results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Install Trivy ${{ env.TRIVY_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$TRIVY_VERSION" in
+            v0.69.4|v0.69.5|v0.69.6) echo "::error::Trivy ${TRIVY_VERSION} is a compromised release"; exit 1 ;;
+          esac
+          # The installer comes from the pinned tag, not from main, and checks the release checksums.
+          curl -sSfL --max-time 60 "https://raw.githubusercontent.com/aquasecurity/trivy/${TRIVY_VERSION}/contrib/install.sh" \
+            | sudo sh -s -- -b /usr/local/bin "$TRIVY_VERSION"
+          trivy --version
+
+      - name: Scan images
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The repository is public: only counts go to the log and the summary, the findings themselves only to code scanning.
+          mkdir -p reports sarif
+          JQ_COUNTS='([.Results[]? | (.Vulnerabilities // [])[] | {package: .PkgName, installed: .InstalledVersion, cve: .VulnerabilityID, severity: .Severity}]
+            | unique_by([.package, .installed, .cve])) as $findings
+            | [([$findings[] | select(.severity == "CRITICAL")] | length),
+               ([$findings[] | select(.severity == "HIGH")] | length),
+               ([.Results[]? | (.Secrets // [])[]] | length)] | @tsv'
+          SUMMARY_TABLE=""; ANNOTATION=""; TOTAL=0; FAILED=0
+
+          jq -e 'type == "array" and length > 0' <<< "$EDITIONS" > /dev/null || { echo "::error::editions must be a non-empty JSON array"; exit 1; }
+          mapfile -t EDITION_LIST < <(jq -r '.[]' <<< "$EDITIONS")
+          for EDITION in "${EDITION_LIST[@]}"; do
+            case "$EDITION" in
+              community)  SUFFIX="" ;;
+              developer)  SUFFIX="-de" ;;
+              enterprise) SUFFIX="-ee" ;;
+              *) echo "::error::Unknown edition ${EDITION}"; exit 1 ;;
+            esac
+            IMAGE="${IMAGE_PREFIX}${SUFFIX}:${DOCKER_TAG}"
+            # Without the namespace, in case it equals the Docker Hub login, which GitHub masks in the output.
+            IMAGE_NAME="${IMAGE#*/}"
+            REPORT="reports/${EDITION}.json"
+            SARIF="sarif/${EDITION}.sarif"
+            # Any failure (missing image, registry or DB error, unreadable report) marks this image and goes on to the next one.
+            # --severity would drop MEDIUM/LOW secrets too, so jq cuts only the vulnerabilities to HIGH/CRITICAL.
+            # The SARIF reuses the filtered report and gets its own code scanning category per image.
+            if ! trivy image --quiet --format json --output "${REPORT}.all" --ignore-unfixed --platform "$PLATFORM" \
+                   --scanners vuln,secret --ignorefile "$IGNORE_FILE" "$IMAGE" \
+               || ! jq '.Results[]? |= (if .Vulnerabilities then .Vulnerabilities |= map(select(.Severity == "HIGH" or .Severity == "CRITICAL")) else . end)' \
+                   "${REPORT}.all" > "$REPORT" \
+               || ! trivy convert --quiet --format sarif --output "${SARIF}.tmp" "$REPORT" \
+               || ! jq --arg id "trivy-${EDITION}" '.runs[].automationDetails.id = $id' "${SARIF}.tmp" > "$SARIF" \
+               || ! COUNTS="$(jq -r "$JQ_COUNTS" "$REPORT")"; then
+              rm -f "${REPORT}.all" "$REPORT" "${SARIF}.tmp" "$SARIF"
+              echo "::error::Trivy failed to scan ${IMAGE_NAME}"
+              SUMMARY_TABLE+="| ⚠️ \`${IMAGE_NAME}\` | scan failed | | |"$'\n'
+              ANNOTATION+="${ANNOTATION:+ | }${EDITION}: err"; FAILED=$((FAILED + 1))
+              continue
+            fi
+            rm -f "${REPORT}.all" "${SARIF}.tmp"
+
+            IFS=$'\t' read -r CRITICAL HIGH SECRETS <<< "$COUNTS"
+            COUNT=$((CRITICAL + HIGH + SECRETS)); TOTAL=$((TOTAL + COUNT))
+            ICON=$([ "$CRITICAL" -gt 0 ] && echo "🔴" || { [ "$COUNT" -gt 0 ] && echo "🟠" || echo "🟢"; })
+            echo "${ICON} ${IMAGE_NAME}: critical ${CRITICAL}, high ${HIGH}, secrets ${SECRETS}"
+            SUMMARY_TABLE+="| ${ICON} \`${IMAGE_NAME}\` | ${CRITICAL} | ${HIGH} | ${SECRETS} |"$'\n'
+            ANNOTATION+="${ANNOTATION:+ | }${EDITION}: $([ "$COUNT" -gt 0 ] && echo "${CRITICAL}C/${HIGH}H$([ "$SECRETS" -gt 0 ] && echo "/${SECRETS}S")" || echo ok)"
+          done
+
+          {
+            echo "### Trivy: \`${DOCKER_TAG}\` (${BRANCH}, ${PLATFORM})"
+            echo
+            echo "HIGH and CRITICAL with a fix available, plus secrets of any severity. Details are in [code scanning](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/security/code-scanning?query=is%3Aopen+tool%3ATrivy) (write access); accepted findings are in \`${IGNORE_FILE}\`."
+            echo
+            echo "| Image | 🔴 Critical | 🟠 High | 🔑 Secrets |"
+            echo "|---|---|---|---|"
+            printf '%s' "$SUMMARY_TABLE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Informational gate, never fails on findings; the ga-common Telegram digest parses this annotation, keep the format in sync.
+          echo "$([ "$((TOTAL + FAILED))" -gt 0 ] && echo "::warning" || echo "::notice") title=Trivy ${DOCKER_TAG} (${BRANCH})::${ANNOTATION}"
+
+      - name: Upload SARIF to code scanning
+        if: ${{ !cancelled() && hashFiles('sarif/*.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
-          name: trivy-results-${{ github.event.inputs.edition }}-${{ env.TAG }}
-          path: trivy-results
-          if-no-files-found: warn
+          sarif_file: sarif

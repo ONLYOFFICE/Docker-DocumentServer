@@ -54,6 +54,7 @@ jobs:
           COMMUNITY: ${{ github.event.inputs.community }}
           ENTERPRISE: ${{ github.event.inputs.enterprise }}
           DEVELOPER: ${{ github.event.inputs.developer }}
+          BUILD_NUMBER: ${{ github.event.inputs.build }}
         run: |
           set -ex
 
@@ -78,9 +79,18 @@ jobs:
           fi
           echo "editions=$(jq -n -c --arg s "${EDITIONS[*]}" '($s|split(" "))')" >> $GITHUB_OUTPUT
           echo "platforms=$(jq -c -n '$ARGS.positional' --args "${PLATFORMS[@]}")" >> $GITHUB_OUTPUT
+
+          # Multi-arch tag, same as the "Make images documentserver" step
+          if [ "$BRANCH_NAME" = develop ]; then
+            PRODUCT_VERSION=99.99.99
+          elif [[ "$BRANCH_NAME" =~ hotfix || "$BRANCH_NAME" =~ release ]]; then
+            PRODUCT_VERSION=${BRANCH_NAME#*/v}
+          fi
+          echo "tag=${PRODUCT_VERSION}.${BUILD_NUMBER}" >> $GITHUB_OUTPUT
     outputs:
       editions: ${{ steps.matrix.outputs.editions }}
       platforms: ${{ steps.matrix.outputs.platforms }}
+      tag: ${{ steps.matrix.outputs.tag }}
 
   build:
     name: "Build ${{ matrix.image }}-${{ matrix.edition }}:${{ matrix.platform }}"
@@ -213,27 +223,6 @@ jobs:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
-
-      # Run Trivy scans for community and developer images from release/hotfix branches.
-      - name: Trigger Trivy scan
-        if: >-
-             (matrix.edition == 'community' || matrix.edition == 'developer') &&
-             matrix.platform == 'amd64' &&
-             (startsWith(steps.build-ds.outputs.branch, 'release/') ||
-              startsWith(steps.build-ds.outputs.branch, 'hotfix/'))
-        env:
-          VERSION: ${{ steps.build-ds.outputs.version }}
-          EDITION: ${{ matrix.edition }}
-          BRANCH: ${{ steps.build-ds.outputs.branch }}
-          GITHUB_TOKEN: ${{ secrets.TOKEN }}
-          REPO: ${{ github.repository }}
-        run: |
-            gh workflow run trivy-ds.yml \
-                 --repo "${REPO}" \
-                 --ref "${BRANCH}" \
-                 -f edition="${EDITION}" \
-                 -f version="${VERSION}"
-        shell: bash
 
       - name: Save build result to file
         if: always()
@@ -426,6 +415,25 @@ jobs:
           subject-name: docker.io/${{ steps.manifest.outputs.name }}
           subject-digest: ${{ steps.manifest.outputs.index_digest }}
           push-to-registry: true
+
+  trivy:
+    name: Trivy
+    needs: [prepare, make-images]
+    # Release and hotfix builds; after make-images, since it deletes the per-platform tags. Scans amd64, or arm64 when only arm64 was built.
+    if: >-
+      ${{ !cancelled() &&
+          (startsWith(github.ref_name, 'release/') || startsWith(github.ref_name, 'hotfix/')) }}
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/trivy-ds.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      editions: ${{ needs.prepare.outputs.editions }}
+      platform: ${{ contains(fromJSON(needs.prepare.outputs.platforms), 'amd64') && 'linux/amd64' || 'linux/arm64' }}
+    secrets:
+      DOCKER_HUB_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
+      DOCKER_HUB_ACCESS_TOKEN: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
 
   smoke:
     name: "Smoke ${{ matrix.edition }}"
