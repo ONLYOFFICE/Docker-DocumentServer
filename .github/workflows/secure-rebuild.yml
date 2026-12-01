@@ -16,8 +16,13 @@ on:
         required: false
         default: false
 
+# Shared with stable-build: a release and a secure rebuild never run at the same time,
+# otherwise the rebuild could retag latest/short tags back to an older release.
+# GitHub keeps only one pending run per group: a newer queued run cancels the
+# pending one (never the running one). Re-run a cancelled release by hand; a
+# cancelled scheduled rebuild runs again next week.
 concurrency:
-  group: secure-rebuild
+  group: docs-publish
   cancel-in-progress: false
 
 env:

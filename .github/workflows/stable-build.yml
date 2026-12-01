@@ -28,6 +28,15 @@ on:
         description: 'Release Enterprise editions (-ee and -de)'
         default: true
 
+# Shared with secure-rebuild: a release and a secure rebuild never run at the same time,
+# otherwise the rebuild could retag latest/short tags back to an older release.
+# GitHub keeps only one pending run per group: a newer queued run cancels the
+# pending one (never the running one). Re-run a cancelled release by hand; a
+# cancelled scheduled rebuild runs again next week.
+concurrency:
+  group: docs-publish
+  cancel-in-progress: false
+
 env:
   COMPANY_NAME: "onlyoffice"
   PRODUCT_NAME: "documentserver"
@@ -257,7 +266,7 @@ jobs:
 
           echo "changed=true" >> "${GITHUB_OUTPUT}"
 
-      - name: Push branch and open PR in Gitea
+      - name: Push branch, open and merge PR in Gitea
         if: ${{ steps.update_json.outputs.changed == 'true' }}
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
@@ -274,6 +283,7 @@ jobs:
           WORK_DIR="${RUNNER_TEMP}/gitea-repo"
           RESPONSE_FILE="$(mktemp)"
 
+          # shellcheck disable=SC2317 # called by the EXIT trap
           cleanup() {
             rm -f "${RESPONSE_FILE}"
             rm -rf "${WORK_DIR}"
@@ -357,6 +367,8 @@ jobs:
             "HEAD:refs/heads/${BRANCH}" \
             --force
 
+          HEAD_SHA="$(git rev-parse HEAD)"
+
           HTTP_CODE="$(curl \
             --silent \
             --show-error \
@@ -376,7 +388,7 @@ jobs:
             exit 1
           fi
 
-          EXISTING_PR_URL="$(jq -r \
+          PR_NUMBER="$(jq -r \
             --arg branch "${BRANCH}" \
             --arg base "${BASE_BRANCH}" \
             '
@@ -387,58 +399,105 @@ jobs:
                 )
               )
               | first
-              | .html_url // empty
+              | .number // empty
             ' "${RESPONSE_FILE}"
           )"
 
-          if [ -n "${EXISTING_PR_URL}" ]; then
-            echo "Pull request already exists: ${EXISTING_PR_URL}"
-            exit 0
+          if [ -n "${PR_NUMBER}" ]; then
+            echo "Pull request already exists: #${PR_NUMBER}"
+          else
+            PAYLOAD="$(jq -n \
+              --arg title "chore: update secure-rebuild config for ${RELEASE_TAG}" \
+              --arg head "${BRANCH}" \
+              --arg base "${BASE_BRANCH}" \
+              --arg body "Auto-generated after release of ${RELEASE_TAG} from source image tag ${SOURCE_TAG}." \
+              '{
+                title: $title,
+                head: $head,
+                base: $base,
+                body: $body
+              }'
+            )"
+
+            HTTP_CODE="$(curl \
+              --silent \
+              --show-error \
+              --output "${RESPONSE_FILE}" \
+              --write-out "%{http_code}" \
+              --request POST "${API_URL}" \
+              --header "Accept: application/json" \
+              --header "Content-Type: application/json" \
+              --header "Authorization: token ${GITEA_TOKEN}" \
+              --data "${PAYLOAD}"
+            )"
+
+            if [ "${HTTP_CODE}" -lt 200 ] ||
+               [ "${HTTP_CODE}" -ge 300 ]; then
+              echo "Failed to create pull request. HTTP status: ${HTTP_CODE}" >&2
+              jq . "${RESPONSE_FILE}" >&2 || cat "${RESPONSE_FILE}" >&2
+              exit 1
+            fi
+
+            PR_NUMBER="$(jq -r '.number // empty' "${RESPONSE_FILE}")"
+            PR_URL="$(jq -r '.html_url // empty' "${RESPONSE_FILE}")"
+
+            echo "Pull request created: #${PR_NUMBER}"
+            echo "Pull request base branch: ${BASE_BRANCH}"
+
+            if [ -n "${PR_URL}" ]; then
+              echo "Pull request URL: ${PR_URL}"
+            else
+              echo "Repository URL: ${PUBLIC_REPO_URL}"
+            fi
           fi
 
-          PAYLOAD="$(jq -n \
-            --arg title "chore: update secure-rebuild config for ${RELEASE_TAG}" \
-            --arg head "${BRANCH}" \
-            --arg base "${BASE_BRANCH}" \
-            --arg body "Auto-generated after release of ${RELEASE_TAG} from source image tag ${SOURCE_TAG}." \
-            '{
-              title: $title,
-              head: $head,
-              base: $base,
-              body: $body
-            }'
-          )"
-
-          HTTP_CODE="$(curl \
-            --silent \
-            --show-error \
-            --output "${RESPONSE_FILE}" \
-            --write-out "%{http_code}" \
-            --request POST "${API_URL}" \
-            --header "Accept: application/json" \
-            --header "Content-Type: application/json" \
-            --header "Authorization: token ${GITEA_TOKEN}" \
-            --data "${PAYLOAD}"
-          )"
-
-          if [ "${HTTP_CODE}" -lt 200 ] ||
-             [ "${HTTP_CODE}" -ge 300 ]; then
-            echo "Failed to create pull request. HTTP status: ${HTTP_CODE}" >&2
-            jq . "${RESPONSE_FILE}" >&2 || cat "${RESPONSE_FILE}" >&2
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "Pull request number is empty" >&2
             exit 1
           fi
 
-          PR_NUMBER="$(jq -r '.number // empty' "${RESPONSE_FILE}")"
-          PR_URL="$(jq -r '.html_url // empty' "${RESPONSE_FILE}")"
+          # Merge right away: secure-rebuild reads the config from master, so an
+          # unmerged PR would leave it rebuilding releases from outdated sources.
+          # head_commit_id makes Gitea refuse the merge if the branch moved since the push.
+          # Gitea checks mergeability in the background after the PR is created, so
+          # a merge right after creation may be refused for a moment: retry.
+          MERGE_PAYLOAD="$(jq -n \
+            --arg sha "${HEAD_SHA}" \
+            --arg title "chore: update secure-rebuild config for ${RELEASE_TAG}" \
+            '{
+              Do: "squash",
+              MergeTitleField: $title,
+              head_commit_id: $sha,
+              delete_branch_after_merge: true
+            }'
+          )"
 
-          echo "Pull request created: #${PR_NUMBER}"
-          echo "Pull request base branch: ${BASE_BRANCH}"
+          for attempt in $(seq 1 10); do
+            HTTP_CODE="$(curl \
+              --silent \
+              --show-error \
+              --output "${RESPONSE_FILE}" \
+              --write-out "%{http_code}" \
+              --request POST "${API_URL}/${PR_NUMBER}/merge" \
+              --header "Accept: application/json" \
+              --header "Content-Type: application/json" \
+              --header "Authorization: token ${GITEA_TOKEN}" \
+              --data "${MERGE_PAYLOAD}"
+            )"
 
-          if [ -n "${PR_URL}" ]; then
-            echo "Pull request URL: ${PR_URL}"
-          else
-            echo "Repository URL: ${PUBLIC_REPO_URL}"
-          fi
+            if [ "${HTTP_CODE}" -ge 200 ] &&
+               [ "${HTTP_CODE}" -lt 300 ]; then
+              echo "Pull request #${PR_NUMBER} merged into ${BASE_BRANCH}"
+              exit 0
+            fi
+
+            echo "Merge attempt ${attempt} failed. HTTP status: ${HTTP_CODE}" >&2
+            jq . "${RESPONSE_FILE}" >&2 || cat "${RESPONSE_FILE}" >&2
+            sleep 15
+          done
+
+          echo "::error title=Secure rebuild config not merged::Merge pull request #${PR_NUMBER} by hand, until then secure-rebuild uses the outdated config" >&2
+          exit 1
 
       # The same step for GITHUB.
       # Uncomment if need to open PR in github repository.
