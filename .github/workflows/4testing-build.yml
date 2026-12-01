@@ -197,6 +197,7 @@ jobs:
           subject-name: ${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
+          create-storage-record: false
 
       - name: Save build result to file
         if: always()
@@ -390,6 +391,7 @@ jobs:
           subject-name: docker.io/${{ steps.manifest.outputs.name }}
           subject-digest: ${{ steps.manifest.outputs.index_digest }}
           push-to-registry: true
+          create-storage-record: false
 
       # Run ZAP for every edition from release/hotfix branches.
       # ZAP gets the multi-arch tag: the platform-specific tags are deleted above,
