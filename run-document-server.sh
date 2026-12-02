@@ -19,6 +19,35 @@ load_secret_files(){
   done
 }
 
+# Exit when a path that root reads or writes in a directory owned by another user is a symbolic link.
+refuse_symlinks(){
+  local path
+  for path in "$@"; do
+    [ ! -L "${path}" ] || { echo "ERROR: ${path} is a symbolic link; remove it, the entrypoint does not follow links there" >&2; exit 1; }
+  done
+}
+
+# Exit unless the named variable matches the pattern, because its value goes into a configuration file as is.
+require_match(){ [[ "${!1}" =~ $2 ]] || { echo "ERROR: invalid $1 '${!1}'" >&2; exit 1; }; }
+
+# Quote a value for redis.conf, which reads double-quoted strings with backslash escapes.
+quote_redis_value(){
+  local value=${1//\\/\\\\}
+  value=${value//\"/\\\"}; value=${value//$'\n'/\\n}; value=${value//$'\r'/\\r}
+  printf '"%s"' "${value}"
+}
+
+# Print true or false for a boolean setting, ignoring case and surrounding spaces; exit on any other value.
+parse_bool(){
+  local value=${2,,}
+  value=${value#"${value%%[![:space:]]*}"}; value=${value%"${value##*[![:space:]]}"}
+  case "${value}" in
+    true|1|yes|on) echo true ;;
+    false|0|no|off) echo false ;;
+    *) echo "ERROR: $1 must be true or false, got '$2'" >&2; return 1 ;;
+  esac
+}
+
 # Print a random alphanumeric string of the given length.
 random_secret(){ tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$1"; }
 
@@ -59,6 +88,8 @@ init_config(){
   DATA_DIR="/var/www/${COMPANY_NAME}/Data"
   PRIVATE_DATA_DIR="${DATA_DIR}/.private"
   DS_RELEASE_DATE="${PRIVATE_DATA_DIR}/ds_release_date"
+  # ds owns the Data directory, so it could plant links that the root-only secrets and release marker would follow.
+  refuse_symlinks "${PRIVATE_DATA_DIR}" "${PRIVATE_DATA_DIR}/jwt_secret" "${PRIVATE_DATA_DIR}/secure_link_secret" "${DS_RELEASE_DATE}"
   LOG_DIR="/var/log/${COMPANY_NAME}"
   DS_LOG_DIR="${LOG_DIR}/documentserver"
   LIB_DIR="/var/lib/${COMPANY_NAME}"
@@ -96,10 +127,15 @@ init_config(){
   limit=$(ulimit -n); [ "$limit" = "unlimited" ] || [ "$limit" -gt 1048576 ] && limit=1048576
   NGINX_WORKER_CONNECTIONS=${NGINX_WORKER_CONNECTIONS:-$limit}
   RABBIT_CONNECTIONS=${RABBIT_CONNECTIONS:-$limit}
+  require_match NGINX_WORKER_PROCESSES '^([1-9][0-9]*|auto)$'
+  require_match NGINX_WORKER_CONNECTIONS '^[1-9][0-9]*$'
+  require_match RABBIT_CONNECTIONS '^[1-9][0-9]*$'
+  require_match ONLYOFFICE_HTTPS_HSTS_MAXAGE '^[0-9]+$'
+  require_match SSL_VERIFY_CLIENT '^(on|off|optional|optional_no_ca)$'
 
   # JWT and WOPI/security settings.
-  JWT_ENABLED=${JWT_ENABLED:-true}
-  JWT_ENABLED="$([[ "${JWT_ENABLED}" == "true" ]] && echo "true" || echo "false")"
+  JWT_ENABLED=$(parse_bool JWT_ENABLED "${JWT_ENABLED:-true}") || exit 1
+  [ "${JWT_ENABLED}" = "true" ] || echo 'WARNING: JWT is disabled (JWT_ENABLED=false), so anyone who can reach Document Server can open and convert documents; enable JWT and set JWT_SECRET for production use.' >&2
   [[ "${JWT_ENABLED}" == "true" && -z "${JWT_SECRET}" ]] && JWT_MESSAGE='JWT is enabled by default. A random secret is generated once and kept in the Data volume. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
 
   if [[ "${JWT_ENABLED}" == "true" && "${JWT_SECRET}" == "secret" ]]; then
@@ -114,7 +150,7 @@ init_config(){
   fi
   SECURE_LINK_SECRET=${SECURE_LINK_SECRET:-$(persistent_secret secure_link_secret 20)}
   JWT_HEADER=${JWT_HEADER:-Authorization}
-  JWT_IN_BODY=${JWT_IN_BODY:-false}
+  JWT_IN_BODY=$(parse_bool JWT_IN_BODY "${JWT_IN_BODY:-false}") || exit 1
 
   WOPI_ENABLED=${WOPI_ENABLED:-false}
   IP_FILTER_RULES=${IP_FILTER_RULES:-}
@@ -189,6 +225,11 @@ init_ssl(){
   SSL_KEY_PATH="${SSL_KEY_PATH:-${SSL_CERTIFICATES_DIR}/tls.key}"
 
   NODE_EXTRA_CA_CERTS=${NODE_EXTRA_CA_CERTS:-${SSL_CERTIFICATES_DIR}/extra-ca-certs.pem}
+  # The paths go into the nginx and supervisor configs, where spaces, separators and quotes would change the syntax.
+  local path_var
+  for path_var in SSL_CERTIFICATE_PATH SSL_KEY_PATH SSL_DHPARAM_PATH CA_CERTIFICATES_PATH NODE_EXTRA_CA_CERTS; do
+    require_match "${path_var}" '^[A-Za-z0-9._/@+:~-]+$'
+  done
   if [[ -f ${NODE_EXTRA_CA_CERTS} ]]; then
     NODE_EXTRA_ENVIRONMENT="${NODE_EXTRA_CA_CERTS}"
   elif [[ -f ${SSL_CERTIFICATE_PATH} ]]; then
@@ -203,6 +244,7 @@ init_ssl(){
 
   if [[ -n "${LETS_ENCRYPT_DOMAIN}" && -n "${LETS_ENCRYPT_MAIL}" ]]; then
     local letsencrypt_root="/etc/letsencrypt/live"
+    require_match LETS_ENCRYPT_DOMAIN '^[A-Za-z0-9.-]+$'
     SSL_CERTIFICATE_PATH=${letsencrypt_root}/${LETS_ENCRYPT_DOMAIN}/fullchain.pem
     SSL_KEY_PATH=${letsencrypt_root}/${LETS_ENCRYPT_DOMAIN}/privkey.pem
   fi
@@ -210,19 +252,33 @@ init_ssl(){
 
 # Create log/lib directories, set ownership and permissions for runtime files.
 init_folders(){
+  # Root owns the log root, where nginx (root) opens its logs; ds owns only the service directories, as the package sets them.
+  mkdir -p "${DS_LOG_DIR}" "${DS_LOG_DIR}-example"
+  chown root:root "${DS_LOG_DIR}"
+  find "${DS_LOG_DIR}" -mindepth 1 -maxdepth 1 -type l -delete
+  find "${DS_LOG_DIR}" -mindepth 1 -maxdepth 1 -name 'nginx.*' -type f -exec chown root:root {} +
+  local -a service_logs=("${DS_LOG_DIR}-example/out.log")
   for f in "${SUPERVISOR_CONF_DIR}"/ds-*.conf; do
     local d="${DS_LOG_DIR}/${f##*/ds-}"; d="${d%.conf}"
-    mkdir -p "$d" && touch "$d"/out.log
+    mkdir -p "$d" && service_logs+=("$d/out.log")
   done
-  mkdir -p "${DS_LOG_DIR}-example" && touch "${DS_LOG_DIR}-example"/out.log
-  mkdir -p "${DS_LIB_DIR}/App_Data/cache/files" "${DS_LIB_DIR}/App_Data/docbuilder" "${DS_LIB_DIR}-example/files"
+  # Change only entries that are not owned by ds yet; find does not follow the links it meets.
+  find "${DS_LOG_DIR}" -mindepth 1 ! -path "${DS_LOG_DIR}/nginx.*" \( ! -user ds -o ! -group ds \) -exec chown -h ds:ds {} +
+  find "${DS_LOG_DIR}-example" \( ! -user ds -o ! -group ds \) -exec chown -h ds:ds {} +
+  runuser -u ds -- touch "${service_logs[@]}"
+  # Root owns the lib root as on a package install, so ds cannot swap the directories below it for links that root would follow.
+  mkdir -p "${DS_LIB_DIR}" "${DS_LIB_DIR}-example"
+  chown root:root "${LIB_DIR}"
+  # Change only entries that are not owned by ds yet instead of rewriting the whole document cache.
+  find "${LIB_DIR}" -mindepth 1 \( ! -user ds -o ! -group ds \) -exec chown -h ds:ds {} +
+  runuser -u ds -- mkdir -p "${DS_LIB_DIR}/App_Data/cache/files" "${DS_LIB_DIR}/App_Data/docbuilder" "${DS_LIB_DIR}-example/files"
 
   # Normalize only directories whose mode is not 755 yet (setgid kept); files keep their modes.
   find "${DS_LOG_DIR}" "${DS_LOG_DIR}-example" "${LIB_DIR}" -type d ! -perm 755 ! -perm 2755 -exec chmod 755 {} +
 
-  # Bug 75324: runtime.json may be owned by root after volume mount
+  # Bug 75324: runtime.json may be owned by root after volume mount; find skips planted links, and only ds reads the admin password hash in it.
   local ai_config="${DATA_DIR}/runtime.json"
-  [ -f "${ai_config}" ] && { chown ds:ds "${ai_config}" && chmod 644 "${ai_config}"; }
+  [ -e "${ai_config}" ] && find "${ai_config}" -maxdepth 0 -type f -links 1 -exec chown ds:ds {} + -exec chmod 600 {} +
 }
 
 # Run a process in the background, tracking its PID for clean_exit.
@@ -268,8 +324,9 @@ parse_rabbitmq_url(){
   local amqp=$1
   # Groups: 1=proto  3=user  5=pass  6=host  8=port
   local re='^([a-z+]+)://(([^:@]+)(:([^@]*))?@)?([^/:]+)(:([0-9]+))?'
-  [[ -z "$amqp" ]] && { echo "ERROR: empty AMQP URL"; return 1; }
-  [[ $amqp =~ $re ]] || { echo "ERROR: invalid AMQP URL: $amqp"; return 1; }
+  [[ -z "$amqp" ]] && { echo "ERROR: empty AMQP URL" >&2; return 1; }
+  # The URL may hold a password, so the error shows only the expected form.
+  [[ $amqp =~ $re ]] || { echo "ERROR: invalid AMQP_URI, expected scheme://[user[:password]@]host[:port][/vhost]" >&2; return 1; }
 
   AMQP_SERVER_PROTO="${BASH_REMATCH[1]}"
   AMQP_SERVER_USER="${BASH_REMATCH[3]}"
@@ -355,7 +412,7 @@ read_setting(){
     RABBITMQ_SERVER_URL=${RABBITMQ_SERVER_URL:-$(${JSON} rabbitmq.url)}
     AMQP_URI=${AMQP_URI:-${AMQP_SERVER_URL:-${RABBITMQ_SERVER_URL}}}
     AMQP_TYPE=${AMQP_TYPE:-${AMQP_SERVER_TYPE:-rabbitmq}}
-    parse_rabbitmq_url "${AMQP_URI}"
+    parse_rabbitmq_url "${AMQP_URI}" || exit 1
   fi
 
   if [ "${REDIS_AVAILABLE}" = "true" ]; then
@@ -645,7 +702,11 @@ update_ipfilter_rules(){
 update_ds_settings(){
   JWT_ENABLED="${JWT_ENABLED}" JWT_SECRET="${JWT_SECRET}" \
   JWT_HEADER="${JWT_HEADER}" JWT_IN_BODY="${JWT_IN_BODY}" \
-  ${JSON} -I -e "this.services.CoAuthoring.token.enable.browser = JSON.parse(process.env.JWT_ENABLED); \
+  ${JSON} -I -e "this.services ||= {}; this.services.CoAuthoring ||= {}; \
+    this.services.CoAuthoring.token ||= {}; this.services.CoAuthoring.token.enable ||= {}; this.services.CoAuthoring.token.enable.request ||= {}; \
+    this.services.CoAuthoring.token.inbox ||= {}; this.services.CoAuthoring.token.outbox ||= {}; this.services.CoAuthoring.secret ||= {}; \
+    ['inbox', 'outbox', 'session', 'browser'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; }); \
+    this.services.CoAuthoring.token.enable.browser = JSON.parse(process.env.JWT_ENABLED); \
     this.services.CoAuthoring.token.enable.request.inbox = JSON.parse(process.env.JWT_ENABLED); \
     this.services.CoAuthoring.token.enable.request.outbox = JSON.parse(process.env.JWT_ENABLED); \
     this.services.CoAuthoring.secret.inbox.string = process.env.JWT_SECRET; \
@@ -655,13 +716,16 @@ update_ds_settings(){
     this.services.CoAuthoring.token.inbox.header = process.env.JWT_HEADER; \
     this.services.CoAuthoring.token.outbox.header = process.env.JWT_HEADER; \
     this.services.CoAuthoring.token.inbox.inBody = JSON.parse(process.env.JWT_IN_BODY); \
-    this.services.CoAuthoring.token.outbox.inBody = JSON.parse(process.env.JWT_IN_BODY)"
+    this.services.CoAuthoring.token.outbox.inBody = JSON.parse(process.env.JWT_IN_BODY)" ||
+    { echo "ERROR: cannot write the JWT settings to ${ONLYOFFICE_DEFAULT_CONFIG}" >&2; exit 1; }
 
   if [ -f "${ONLYOFFICE_EXAMPLE_CONFIG}" ]; then
     JWT_ENABLED="${JWT_ENABLED}" JWT_SECRET="${JWT_SECRET}" JWT_HEADER="${JWT_HEADER}" \
-    ${JSON_EXAMPLE} -I -e "this.server.token.enable = JSON.parse(process.env.JWT_ENABLED); \
+    ${JSON_EXAMPLE} -I -e "this.server ||= {}; this.server.token ||= {}; \
+      this.server.token.enable = JSON.parse(process.env.JWT_ENABLED); \
       this.server.token.secret = process.env.JWT_SECRET; \
-      this.server.token.authorizationHeader = process.env.JWT_HEADER"
+      this.server.token.authorizationHeader = process.env.JWT_HEADER" ||
+      { echo "ERROR: cannot write the JWT settings to ${ONLYOFFICE_EXAMPLE_CONFIG}" >&2; exit 1; }
   fi
 
   if [ "${USE_UNAUTHORIZED_STORAGE}" == "true" ]; then
@@ -671,6 +735,7 @@ update_ds_settings(){
 
   WOPI_PRIVATE_KEY="${DATA_DIR}/wopi_private.key"
   WOPI_PUBLIC_KEY="${DATA_DIR}/wopi_public.key"
+  refuse_symlinks "${WOPI_PRIVATE_KEY}" "${WOPI_PUBLIC_KEY}"
 
   [ ! -f "${WOPI_PRIVATE_KEY}" ] && echo -n "Generating WOPI private key..." && openssl genpkey -algorithm RSA -outform PEM -out "${WOPI_PRIVATE_KEY}" >/dev/null 2>&1 && echo "Done"
   [ ! -f "${WOPI_PUBLIC_KEY}" ] && echo -n "Generating WOPI public key..." && openssl rsa -RSAPublicKey_out -in "${WOPI_PRIVATE_KEY}" -outform "MS PUBLICKEYBLOB" -out "${WOPI_PUBLIC_KEY}" >/dev/null 2>&1 && echo "Done"
@@ -703,6 +768,29 @@ update_ds_settings(){
 
   DS_LOG_LEVEL="${DS_LOG_LEVEL:-$(${JSON_LOG} categories.default.level)}" \
   ${JSON_LOG} -I -e "this.categories.default.level = process.env.DS_LOG_LEVEL"
+}
+
+# In a standalone container nginx is the only client of docservice and the admin panel, so they listen on loopback only.
+bind_services_to_loopback(){
+  local upstreams="${NGINX_ONLYOFFICE_PATH}/includes/http-common.conf"
+  # Older packages point the upstreams at localhost, which can also resolve to ::1.
+  [ -f "${upstreams}" ] && sed -i -E 's/^([[:space:]]*server[[:space:]]+)localhost:/\1127.0.0.1:/' "${upstreams}"
+  if ! grep -Eq '^[[:space:]]*server[[:space:]]+127\.0\.0\.1:8000[[:space:];]' "${upstreams}" 2>/dev/null; then
+    echo "WARNING: the docservice upstream in ${upstreams} is not 127.0.0.1:8000, so docservice keeps listening on all interfaces." >&2
+    return 0
+  fi
+  ${JSON} -I -e "this.services ||= {}; this.services.CoAuthoring ||= {}; this.services.CoAuthoring.server ||= {}; this.services.CoAuthoring.server.host = '127.0.0.1'" || exit 1
+  if ${ADMINPANEL_AVAILABLE}; then
+    ${JSON} -I -e "this.adminPanel ||= {}; this.adminPanel.host = '127.0.0.1'" || exit 1
+  fi
+}
+
+# The image ships no JWT secret, so a container that only uses the configuration of the data container needs its /etc volume.
+check_shared_jwt_secret(){
+  [ "$(${JSON} services.CoAuthoring.token.enable.request.inbox)" != "false" ] || return 0
+  [ -n "$(${JSON} services.CoAuthoring.secret.inbox.string)" ] && return 0
+  echo "ERROR: JWT is enabled, but ${ONLYOFFICE_DEFAULT_CONFIG} has no JWT secret; mount /etc/${COMPANY_NAME} of the data container (volumes_from) into this container." >&2
+  exit 1
 }
 
 # Initialize a fresh PostgreSQL cluster, preserving original config backups.
@@ -745,9 +833,9 @@ resolve_db_schema(){
 
 # Create the application PostgreSQL user and database.
 create_postgresql_db(){
-  # Names and the password are psql variables quoted by psql; the statements use stdin because -c does not interpolate them.
-  local -a psql_variables=(-v "dbuser=${DB_USER}" -v "dbname=${DB_NAME}" -v "pwd=${DB_PWD}")
-  sudo -u postgres psql "${psql_variables[@]}" <<< "CREATE USER :\"dbuser\" WITH password :'pwd';"
+  # Names are psql variables quoted by psql; the password is an escaped literal on stdin, so it stays out of the process list.
+  local -a psql_variables=(-v "dbuser=${DB_USER}" -v "dbname=${DB_NAME}")
+  printf "CREATE USER :\"dbuser\" WITH password '%s';\n" "$(escape_sql_literal "${DB_PWD}")" | sudo -u postgres psql "${psql_variables[@]}"
   sudo -u postgres psql "${psql_variables[@]}" <<< 'CREATE DATABASE :"dbname" OWNER :"dbuser";'
 }
 
@@ -900,8 +988,8 @@ update_nginx_settings(){
 
   [ ! -f /proc/net/if_inet6 ] && sed -i '/listen\s\+\[::[0-9]*\].\+/d' "${NGINX_ONLYOFFICE_CONF}"
 
-  start_process documentserver-update-securelink \
-    -s "${SECURE_LINK_SECRET}" -r false
+  # The script reads the secret from the environment, which keeps it out of the process list.
+  SECURE_LINK_SECRET="${SECURE_LINK_SECRET}" start_process documentserver-update-securelink -r false
 }
 
 # Succeed when the doc_changes table exists in the external database; unsupported types and connection errors count as missing.
@@ -948,6 +1036,8 @@ setup_db(){
     # The MSSQL and Oracle schema scripts hide their errors and MySQL may lack rights, so verify that the schema exists afterwards.
     [[ "${DB_TYPE}" =~ ^(mssql|oracle|mysql|mariadb)$ ]] && ! db_tables_exist && echo "WARNING: the doc_changes table was not created in the external database, check the connection and the database user rights." >&2
   else
+    # The bundled role gets DB_PWD when it is created, so local.json must carry the same password on every start
+    update_db_settings
     find "${PG_ROOT}" \( ! -user postgres -o ! -group postgres \) -exec chown -h postgres:postgres {} +; find "${PG_ROOT}" ! -type l ! -perm 700 -exec chmod 700 {} +
     if [ ! -d "${PGDATA}" ]; then create_postgresql_cluster; PG_NEW_CLUSTER=true; fi
     LOCAL_SERVICES+=("postgresql")
@@ -960,7 +1050,7 @@ setup_rabbitmq(){
     update_rabbitmq_setting
   else
     find "${RABBITMQ_DATA}" \( ! -user rabbitmq -o ! -group rabbitmq \) -exec chown -h rabbitmq:rabbitmq {} +; find "${RABBITMQ_DATA}" ! -type l ! \( -type d -perm 755 \) ! \( -type f \( -perm 644 -o -perm 755 \) \) -exec chmod go=rX,u=rwX {} +
-    [ -f "${RABBITMQ_DATA}"/.erlang.cookie ] && chmod 400 "${RABBITMQ_DATA}"/.erlang.cookie
+    [ -f "${RABBITMQ_DATA}"/.erlang.cookie ] && [ ! -L "${RABBITMQ_DATA}"/.erlang.cookie ] && chmod 400 "${RABBITMQ_DATA}"/.erlang.cookie
     sed -i '/^[[:space:]]*ulimit[[:space:]]\+-n[[:space:]]\+/d' /etc/default/rabbitmq-server
     printf 'ulimit -n %s\n' "${RABBIT_CONNECTIONS}" >> /etc/default/rabbitmq-server
     LOCAL_SERVICES+=("rabbitmq-server"); rm -rf /var/run/rabbitmq
@@ -973,11 +1063,12 @@ setup_redis(){
     update_redis_settings
   else
     local redis_pass_file="${REDIS_DATA}/.redis_pass"
+    refuse_symlinks "${redis_pass_file}"
     REDIS_SERVER_PASS=${REDIS_SERVER_PASS:-$(cat "${redis_pass_file}" 2>/dev/null)}
     REDIS_SERVER_PASS=${REDIS_SERVER_PASS:-$(random_secret 16)}
     printf '%s' "${REDIS_SERVER_PASS}" > "${redis_pass_file}"
     sed -i '/^[[:space:]]*#\?[[:space:]]*requirepass\b/d; /^[[:space:]]*#\?[[:space:]]*protected-mode\b/d' /etc/redis/redis.conf
-    printf 'requirepass %s\nprotected-mode yes\n' "${REDIS_SERVER_PASS}" >> /etc/redis/redis.conf
+    printf 'requirepass %s\nprotected-mode yes\n' "$(quote_redis_value "${REDIS_SERVER_PASS}")" >> /etc/redis/redis.conf
     update_redis_settings
     find "${REDIS_DATA}" \( ! -user redis -o ! -group redis \) -exec chown -h redis:redis {} +; find "${REDIS_DATA}" ! -type l ! -perm 750 -exec chmod 750 {} +; chmod 600 "${redis_pass_file}"
     LOCAL_SERVICES+=("redis-server")
@@ -1009,14 +1100,21 @@ init_postgresql_db(){
   [ "${probe_connected}" = "true" ] || echo "WARNING: cannot log in to ${DB_HOST}:${DB_PORT} as '${DB_USER}' to check database '${DB_NAME}': $(head -n 1 "${probe_error_file}")" >&2
   rm -f "${probe_error_file}"
   if [ "${PG_NEW_CLUSTER}" = "true" ] || [ "${pg_db_exists}" != "1" ]; then
-    create_postgresql_db
+    # Only the bundled cluster gets the role and the database; the local superuser cannot reach an external server.
+    [ "${DB_HOST}" = "localhost" ] && create_postgresql_db
     run_db_tbl create
   fi
 }
 
-# Allow logrotate to run as root when invoked via cron.
+# Allow logrotate to run as root when invoked via cron; the blocks for ds-owned directories run as ds.
 update_logrotate_settings(){
   sed 's|\(^su\b\).*|\1 root root|' -i /etc/logrotate.conf
+  local ds_rotate="${CONF_DIR}/logrotate/ds.conf"
+  [ -f "${ds_rotate}" ] || return 0
+  # Older packages rotate the service logs and delete the error dumps as root, which follows links that ds plants there.
+  sed -i -e '\#\*\*/\*\.log#,/^}/{/^[[:space:]]*su[[:space:]]/d;s/^}/        su ds ds\n}/}' \
+    -e '\#/errors/#,/^}/{/^[[:space:]]*su[[:space:]]/d;s/^}/        su ds ds\n}/}' \
+    -e 's#^\([[:space:]]*\)find /var/lib/#\1cd / \&\& runuser -u ds -- find /var/lib/#' "${ds_rotate}"
 }
 
 # Persist the current release date so the next start can detect upgrades.
@@ -1049,6 +1147,8 @@ if [ "${ONLYOFFICE_DATA_CONTAINER_HOST}" = "localhost" ]; then
   update_welcome_page
   update_ipfilter_rules
   update_ds_settings
+  # The data container shares its configuration with app containers, which may reach docservice over the network.
+  [ "${ONLYOFFICE_DATA_CONTAINER}" = "true" ] || bind_services_to_loopback
   [ "${DB_AVAILABLE}" = "true" ]       && setup_db
   [ "${RABBITMQ_AVAILABLE}" = "true" ] && setup_rabbitmq
   [ "${REDIS_AVAILABLE}" = "true" ]    && setup_redis
@@ -1057,6 +1157,7 @@ else
   waiting_for_connection "${ONLYOFFICE_DATA_CONTAINER_HOST}" "${ONLYOFFICE_DATA_CONTAINER_PORT}"
   read_setting
   update_welcome_page
+  check_shared_jwt_secret
 fi
 
 # Start bundled local services (postgresql, rabbitmq, redis if running in-container).
@@ -1066,8 +1167,6 @@ for SVC in "${LOCAL_SERVICES[@]}"; do service "$SVC" start; done
 [ "${DB_AVAILABLE}" = "true" ] && init_postgresql_db
 
 chown ds:ds "${DATA_DIR}"
-# Change only entries that are not owned by ds yet instead of rewriting the whole document cache.
-find "${DS_LOG_DIR}" "${DS_LOG_DIR}-example" "${LIB_DIR}" \( ! -user ds -o ! -group ds \) -exec chown -h ds:ds {} +
 find "/etc/${COMPANY_NAME}" -type f -name '*.json' -exec chown root:ds {} + -exec chmod 0640 {} +
 
 # Full startup: only runs in non-data-container mode.
@@ -1087,7 +1186,7 @@ if [ "${ONLYOFFICE_DATA_CONTAINER}" != "true" ]; then
 
   # Enable optional supervisor services and start supervisor and cron.
   configure_autostart
-  ${ADMINPANEL_AVAILABLE} && tail -n 0 -F "$DS_LOG_DIR/adminpanel/out.log" &
+  ${ADMINPANEL_AVAILABLE} && runuser -u ds -- tail -n 0 -F "$DS_LOG_DIR/adminpanel/out.log" &
   service supervisor start; STARTED_SERVICES+=("supervisor")
   update_logrotate_settings
   service cron start; STARTED_SERVICES+=("cron")
@@ -1114,4 +1213,5 @@ echo "${JWT_MESSAGE}"
 
 [ -n "${PLUGINSMANAGER_PID}" ] && { wait "${PLUGINSMANAGER_PID}"; echo "[pluginsmanager] Plugins initialization finished"; }
 
-start_process bash -c "find '$DS_LOG_DIR' '$DS_LOG_DIR-example' -type f -name '*.log' ! -path '$DS_LOG_DIR/adminpanel/out.log' | xargs tail -F"
+# ds owns the log directories, so tail runs as ds and file names are NUL-separated; root would follow planted links.
+start_process runuser -u ds -- bash -c 'find "$1" "$2" -type f -name "*.log" ! -path "$1/adminpanel/out.log" -print0 | xargs -0 tail -F' tail-logs "$DS_LOG_DIR" "$DS_LOG_DIR-example"

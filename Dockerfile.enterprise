@@ -20,7 +20,8 @@ RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --batch -
         $(: mysql client)       mysql-client \
         $(: mssql client)       mssql-tools18 unixodbc \
         $(: oracle client deps) unzip $(apt-cache pkgnames libaio1 | sort -r | head -1) && \
-    echo 'SERVER_ADDITIONAL_ERL_ARGS="+S 1:1"' >> /etc/rabbitmq/rabbitmq-env.conf && \
+    printf '%s\n' 'NODENAME=rabbit@localhost' 'NODE_IP_ADDRESS=127.0.0.1' 'export ERL_EPMD_ADDRESS=127.0.0.1' \
+        'SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 -kernel inet_dist_use_interface {127,0,0,1}"' >> /etc/rabbitmq/rabbitmq-env.conf && \
     sed -i 's/^\(bind\) .*/\1 127.0.0.1/' /etc/redis/redis.conf && \
     pg_conftool $PG_VERSION main set listen_addresses 'localhost' && \
     ORACLE_URL="https://download.oracle.com/otn_software/linux/instantclient/2370000" && \
@@ -67,8 +68,11 @@ COPY config/supervisor/ds.conf.enterprise /etc/supervisor/conf.d/ds.conf
 COPY oracle/sqlplus /usr/bin/sqlplus
 COPY run-document-server.sh /app/ds/run-document-server.sh
 
-# Install the enterprise package; init and tear down a temporary PG cluster for schema migration.
-RUN PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VERSION:+_$PACKAGE_VERSION}_${TARGETARCH:-$(dpkg --print-architecture)}.deb" && \
+# Install the enterprise package; init and tear down a temporary PG cluster for schema migration; drop the build-time JWT secret.
+# A non-public base URL comes as the package_baseurl build secret, which stays out of the image history and provenance.
+RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
+    PACKAGE_BASEURL="${PACKAGE_BASEURL_SECRET:-$PACKAGE_BASEURL}" && \
+    PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VERSION:+_$PACKAGE_VERSION}_${TARGETARCH:-$(dpkg --print-architecture)}.deb" && \
     test -n "$PRODUCT_EDITION" || { echo "ERROR: PRODUCT_EDITION is empty - enterprise package requires a non-CE edition suffix"; exit 1; } && \
     curl -fsSLo /tmp/$PACKAGE_FILE "$PACKAGE_BASEURL/$PACKAGE_FILE" && \
     curl -fsSL https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE | gpg --batch --yes --dearmor -o /usr/share/keyrings/onlyoffice.gpg && \
@@ -89,6 +93,8 @@ RUN PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VER
         -c "CREATE USER $ONLYOFFICE_VALUE WITH password '$ONLYOFFICE_VALUE';" \
         -c "CREATE DATABASE $ONLYOFFICE_VALUE OWNER $ONLYOFFICE_VALUE;" && \
     apt-get -yq install --no-install-recommends /tmp/$PACKAGE_FILE && \
+    /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver/local.json -e "this.services ||= {}; this.services.CoAuthoring ||= {}; this.services.CoAuthoring.secret ||= {}; ['inbox', 'outbox', 'session', 'browser'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; this.services.CoAuthoring.secret[name].string = ''; })" && \
+    { [ ! -f /etc/$COMPANY_NAME/documentserver-example/local.json ] || /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver-example/local.json -e "this.server ||= {}; this.server.token ||= {}; this.server.token.secret = ''"; } && \
     rm -f /etc/nginx/sites-enabled/default && \
     sudo -u postgres psql \
         -c "DROP DATABASE $ONLYOFFICE_VALUE;" \

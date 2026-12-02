@@ -50,6 +50,10 @@ permissions:
   contents: read
   security-events: write
 
+# Jobs that need more grant it in their own permissions block.
+permissions:
+  contents: read
+
 jobs:
   scan:
     # The ga-common Telegram digest finds this job by the "Scan" name.
