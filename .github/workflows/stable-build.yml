@@ -152,17 +152,29 @@ jobs:
           username: ${{ secrets.DOCKER_HUB_USERNAME_ENTERPRISE }}
           password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN_ENTERPRISE }}
 
+      # Retried inline instead of a third-party action: this job holds the
+      # Docker Hub token (Bug 85625).
       - name: Create release image tag
-        uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 60
-          command: |
-              export TAG=${VERSION%.*}.${RELEASE_NUMBER}
-              docker buildx imagetools create \
-                            --tag onlyoffice4enterprise/documentserver-ee:${TAG} \
-                                  onlyoffice/4testing-documentserver-ee:${VERSION}
+        run: |
+          set -euo pipefail
+
+          TAG="${VERSION%.*}.${RELEASE_NUMBER}"
+
+          for attempt in 1 2 3; do
+            if timeout 10m docker buildx imagetools create \
+                 --tag "onlyoffice4enterprise/documentserver-ee:${TAG}" \
+                 "onlyoffice/4testing-documentserver-ee:${VERSION}"; then
+              exit 0
+            fi
+
+            if [ "${attempt}" -eq 3 ]; then
+              echo "Release image tag failed after ${attempt} attempts" >&2
+              exit 1
+            fi
+
+            echo "Attempt ${attempt} failed, retrying in 60 seconds" >&2
+            sleep 60
+          done
 
   build-nonexample:
     name: "Release image: DocumentServer${{ matrix.edition }}-nonExample"
