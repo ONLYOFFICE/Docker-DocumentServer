@@ -208,7 +208,8 @@ jobs:
         run: |
           mkdir -p build-result
 
-          cat > build-result/info.json <<EOF
+          # Unique file name: make-images downloads the results flat
+          cat > build-result/build-result-${{ matrix.edition }}-${{ matrix.platform }}.json <<EOF
           {
             "status": "${{ job.status }}"
           }
@@ -234,9 +235,13 @@ jobs:
       matrix:
         edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
     steps:
-      - name: Download all build results
+      # merge-multiple keeps the layout flat for any number of artifacts:
+      # without it a single artifact is extracted without its own directory.
+      - name: Download build results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          pattern: build-result-${{ matrix.edition }}-*
+          merge-multiple: true
           path: build-results
 
       - name: Login to Docker Hub
@@ -264,8 +269,16 @@ jobs:
                ;;
            esac
 
-           AMD64_STATUS=$(cat ./build-results/build-result-${{ matrix.edition }}-amd64/info.json | jq -r .status)
-           ARM64_STATUS=$(cat ./build-results/build-result-${{ matrix.edition }}-arm64/info.json | jq -r .status)
+           # Empty status when the platform was not built
+           read_status() {
+             local file="./build-results/build-result-${EDITION}-$1.json"
+             if [ -f "${file}" ]; then
+               jq -r .status "${file}"
+             fi
+           }
+
+           AMD64_STATUS=$(read_status amd64)
+           ARM64_STATUS=$(read_status arm64)
 
            echo "ARM64 status: ${ARM64_STATUS}"
            echo "AMD64 status: ${AMD64_STATUS}"
@@ -313,6 +326,11 @@ jobs:
 
            if [[ "${ARM64_STATUS}" == "success" ]]; then
               check_image "${COMPANY_NAME}/4testing-${PRODUCT_NAME}${PRODUCT_EDITION}:${TAG}-arm64"
+           fi
+
+           if (( ${#FROM_TAGS[@]} == 0 )); then
+             echo "ERROR: no platform image built for ${EDITION}"
+             exit 1
            fi
 
            PUSH_TAGS=(
