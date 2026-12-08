@@ -12,6 +12,7 @@ RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && \
     locale-gen ${LC_ALL} && rm -rf /var/lib/apt/lists/*
 
 # Install bundled database engines and clients: PostgreSQL, Redis, RabbitMQ, MySQL, MSSQL, Oracle.
+# The ssl-cert snakeoil pair (and its hash link) made by the PostgreSQL install is dropped, as every container would share its key; the entrypoint makes one per container.
 RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --batch --yes --dearmor -o /usr/share/keyrings/microsoft-prod.gpg && \
     curl -fsSLo /etc/apt/sources.list.d/mssql-release.list "https://packages.microsoft.com/config/ubuntu/24.04/prod.list" && \
     sed -Ei 's/ ?signed-by=[^]]*//; s#^deb \[([^]]*)\]#deb [\1 signed-by=/usr/share/keyrings/microsoft-prod.gpg]#' /etc/apt/sources.list.d/mssql-release.list && \
@@ -24,6 +25,8 @@ RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --batch -
         'SERVER_ADDITIONAL_ERL_ARGS="+S 1:1 -kernel inet_dist_use_interface {127,0,0,1}"' >> /etc/rabbitmq/rabbitmq-env.conf && \
     sed -i 's/^\(bind\) .*/\1 127.0.0.1/' /etc/redis/redis.conf && \
     pg_conftool $PG_VERSION main set listen_addresses 'localhost' && \
+    find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete && \
+    rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem && \
     ORACLE_URL="https://download.oracle.com/otn_software/linux/instantclient/2370000" && \
     ORACLE_VER="23.7.0.25.01" ORACLE_DIR="23_7" && \
     ARCH=$(dpkg --print-architecture | sed 's/amd64/x64/') && \
@@ -68,7 +71,7 @@ COPY config/supervisor/ds.conf.enterprise /etc/supervisor/conf.d/ds.conf
 COPY oracle/sqlplus /usr/bin/sqlplus
 COPY run-document-server.sh /app/ds/run-document-server.sh
 
-# Install the enterprise package; init and tear down a temporary PG cluster for schema migration; drop the build-time JWT secret.
+# Install the enterprise package; init and tear down a temporary PG cluster (without TLS, the image has no snakeoil key) for schema migration; drop the build-time JWT secret.
 # A non-public base URL comes as the package_baseurl build secret, which stays out of the image history and provenance.
 RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     PACKAGE_BASEURL="${PACKAGE_BASEURL_SECRET:-$PACKAGE_BASEURL}" && \
@@ -88,7 +91,7 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     else \
         echo "WARNING: $PACKAGE_FILE is not verified, set PACKAGE_SHA256 (custom PACKAGE_BASEURL or a version missing from the signed repository)"; \
     fi && \
-    pg_ctlcluster $PG_VERSION main start && \
+    pg_ctlcluster -o '-c ssl=off' $PG_VERSION main start && \
     sudo -u postgres psql \
         -c "CREATE USER $ONLYOFFICE_VALUE WITH password '$ONLYOFFICE_VALUE';" \
         -c "CREATE DATABASE $ONLYOFFICE_VALUE OWNER $ONLYOFFICE_VALUE;" && \

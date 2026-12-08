@@ -793,6 +793,16 @@ check_shared_jwt_secret(){
   exit 1
 }
 
+# Make the ssl-cert snakeoil pair of the bundled PostgreSQL once per container; the marker, written only after success, never comes from an image.
+ensure_snakeoil_cert(){
+  local marker=/etc/ssl/private/.ds-snakeoil-generated
+  [ -f "${marker}" ] && [ -f /etc/ssl/private/ssl-cert-snakeoil.key ] && [ -f /etc/ssl/certs/ssl-cert-snakeoil.pem ] && return 0
+  echo "Generating the PostgreSQL TLS key"
+  find /etc/ssl/certs -lname ssl-cert-snakeoil.pem -delete
+  make-ssl-cert generate-default-snakeoil --force-overwrite || { echo "ERROR: make-ssl-cert failed, the bundled PostgreSQL cannot start without its TLS key." >&2; exit 1; }
+  touch "${marker}"
+}
+
 # Initialize a fresh PostgreSQL cluster, preserving original config backups.
 create_postgresql_cluster(){
   local pg_conf_dir=/etc/postgresql/${PG_VERSION}/${PG_NAME}
@@ -1039,6 +1049,7 @@ setup_db(){
     # The bundled role gets DB_PWD when it is created, so local.json must carry the same password on every start
     update_db_settings
     find "${PG_ROOT}" \( ! -user postgres -o ! -group postgres \) -exec chown -h postgres:postgres {} +; find "${PG_ROOT}" ! -type l ! -perm 700 -exec chmod 700 {} +
+    ensure_snakeoil_cert
     if [ ! -d "${PGDATA}" ]; then create_postgresql_cluster; PG_NEW_CLUSTER=true; fi
     LOCAL_SERVICES+=("postgresql")
   fi

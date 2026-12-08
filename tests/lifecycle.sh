@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Lifecycle checks of the entrypoint on a random high port (80 and 443 stay free): secrets, *_FILE, release marker, DS_DB_UPGRADE, WAIT_TIMEOUT.
+# Lifecycle checks of the entrypoint on a random high port (80 and 443 stay free): secrets, *_FILE, release marker, DS_DB_UPGRADE, bundled PostgreSQL TLS key, WAIT_TIMEOUT.
 
 # Usage: DOCUMENTSERVER_IMAGE=<image> scenario="secrets db-upgrade mssql-upgrade wait-timeout" bash lifecycle.sh (the database scenarios skip Community Edition).
 
@@ -197,16 +197,22 @@ scenario_db_upgrade() {
   docker rm --force --volumes "$run_label-ds" > /dev/null
 
   # Bundled PostgreSQL: its data volume is kept while the Data volume (and the marker) is not.
-  local postgres_data local_query
+  local postgres_data local_query first_key
   postgres_data=$(new_volume local-postgres)
   local_query() { docker exec "$run_label-ds" sudo -u postgres psql --dbname onlyoffice --tuples-only --no-align --command "$1"; }
+  snakeoil_key() { docker exec "$run_label-ds" sh -c 'openssl pkey -in /etc/ssl/private/ssl-cert-snakeoil.key -pubout | sha256sum | cut -c1-12'; }
+  check 'the image ships no ssl-cert snakeoil pair' true \
+    "$(docker run --rm --entrypoint sh "$DOCUMENTSERVER_IMAGE" -c '[ ! -e /etc/ssl/private/ssl-cert-snakeoil.key ] && [ ! -e /etc/ssl/certs/ssl-cert-snakeoil.pem ] && [ -z "$(find /etc/ssl/certs -lname ssl-cert-snakeoil.pem)" ]' && echo true || echo false)"
   start_container ds --volume "$postgres_data:/var/lib/postgresql" --volume "$(new_volume local-data-first):$data_path" --env JWT_SECRET=lifecycle
   wait_ready ds
+  check 'bundled PostgreSQL runs with TLS' on "$(local_query 'SHOW ssl')"
+  first_key=$(snakeoil_key)
   local_query "INSERT INTO doc_changes VALUES ('t', 'sentinel', 1, 'u', 'u', 'n', 'data', now())" > /dev/null
   docker rm --force --volumes "$run_label-ds" > /dev/null
   start_container ds --volume "$postgres_data:/var/lib/postgresql" --volume "$(new_volume local-data-second):$data_path" --env JWT_SECRET=lifecycle
   wait_ready ds
   check 'bundled PostgreSQL keeps its tables when only the Data volume is new' 1 "$(local_query "SELECT count(*) FROM doc_changes WHERE id = 'sentinel'")"
+  check 'every container gets its own PostgreSQL TLS key' true "$([[ -n $first_key && $(snakeoil_key) != "$first_key" ]] && echo true || echo false)"
   docker rm --force --volumes "$run_label-ds" > /dev/null
   start_container ds --volume "$postgres_data:/var/lib/postgresql" --volume "$(new_volume local-data-third):$data_path" --env DS_DB_UPGRADE=true --env JWT_SECRET=lifecycle
   wait_ready ds
