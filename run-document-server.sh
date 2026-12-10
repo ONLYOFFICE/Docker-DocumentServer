@@ -705,14 +705,14 @@ update_ds_settings(){
   ${JSON} -I -e "this.services ||= {}; this.services.CoAuthoring ||= {}; \
     this.services.CoAuthoring.token ||= {}; this.services.CoAuthoring.token.enable ||= {}; this.services.CoAuthoring.token.enable.request ||= {}; \
     this.services.CoAuthoring.token.inbox ||= {}; this.services.CoAuthoring.token.outbox ||= {}; this.services.CoAuthoring.secret ||= {}; \
-    ['inbox', 'outbox', 'session', 'browser'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; }); \
+    ['inbox', 'outbox', 'session'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; }); \
     this.services.CoAuthoring.token.enable.browser = JSON.parse(process.env.JWT_ENABLED); \
     this.services.CoAuthoring.token.enable.request.inbox = JSON.parse(process.env.JWT_ENABLED); \
     this.services.CoAuthoring.token.enable.request.outbox = JSON.parse(process.env.JWT_ENABLED); \
     this.services.CoAuthoring.secret.inbox.string = process.env.JWT_SECRET; \
     this.services.CoAuthoring.secret.outbox.string = process.env.JWT_SECRET; \
     this.services.CoAuthoring.secret.session.string = process.env.JWT_SECRET; \
-    this.services.CoAuthoring.secret.browser.string = process.env.JWT_SECRET; \
+    delete this.services.CoAuthoring.secret.browser; \
     this.services.CoAuthoring.token.inbox.header = process.env.JWT_HEADER; \
     this.services.CoAuthoring.token.outbox.header = process.env.JWT_HEADER; \
     this.services.CoAuthoring.token.inbox.inBody = JSON.parse(process.env.JWT_IN_BODY); \

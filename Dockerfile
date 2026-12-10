@@ -48,7 +48,7 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
         echo "WARNING: $PACKAGE_FILE is not verified, set PACKAGE_SHA256 (custom PACKAGE_BASEURL or a version missing from the signed repository)"; \
     fi && \
     apt-get -yq install --no-install-recommends /tmp/$PACKAGE_FILE && \
-    /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver/local.json -e "this.services ||= {}; this.services.CoAuthoring ||= {}; this.services.CoAuthoring.secret ||= {}; ['inbox', 'outbox', 'session', 'browser'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; this.services.CoAuthoring.secret[name].string = ''; })" && \
+    /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver/local.json -e "this.services ||= {}; this.services.CoAuthoring ||= {}; this.services.CoAuthoring.secret ||= {}; ['inbox', 'outbox', 'session'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; this.services.CoAuthoring.secret[name].string = ''; })" && \
     { [ ! -f /etc/$COMPANY_NAME/documentserver-example/local.json ] || /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver-example/local.json -e "this.server ||= {}; this.server.token ||= {}; this.server.token.secret = ''"; } && \
     rm -f /etc/nginx/sites-enabled/default && \
     sed -i "s/COMPANY_NAME/${COMPANY_NAME}/g" /etc/supervisor/conf.d/*.conf && \
