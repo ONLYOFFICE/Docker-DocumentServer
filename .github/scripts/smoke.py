@@ -1,36 +1,53 @@
 #!/usr/bin/env python3
-"""Smoke tests for a running ONLYOFFICE Docs container (secure-rebuild).
+"""Smoke tests for a running ONLYOFFICE Docs installation.
 
-The same checks run unchanged against every version and edition in
-.github/secure-rebuild.json. They rely only on the public contract of Docs:
-/healthcheck, the CommandService and ConvertService API, api.js, and the
+Used by the 4testing build, secure-rebuild and the Docker tests of this
+repository; the same script can check a DEB/RPM installation (DS_SERVICES=systemd).
+The checks rely only on the public contract of Docs: /healthcheck, /index.html,
+the CommandService and ConvertService API, api.js, the admin panel, and the
 bundled example (open, save, download). There is no skip: every check either
 passes or fails.
 
 Order of checks:
-  1. container: example service, supervisor programs
-  2. API: editor static files, CommandService, JWT enforcement
+  1. host: example service, Docs services running
+  2. API: welcome page, version, admin panel, editor static files,
+     CommandService, JWT enforcement
   3. ConvertService: content of every result is verified (marker text)
   4. browser (headless Chrome): type into a docx, the save must reach the
      example storage; xlsx, pptx and pdf editors must render a new file
-  5. container restart: services come back, the saved document survives,
-     the converter works
+  5. restart: services come back, the saved document survives, the converter works
 
-The container must be started with:
+A Docker container must be started with:
   -e JWT_SECRET=$SMOKE_JWT_SECRET -e ALLOW_PRIVATE_IP_ADDRESS=true
   -e SECURE_LINK_SECRET=<any> --add-host host.docker.internal:host-gateway
+A DEB/RPM installation needs services.CoAuthoring.request-filtering-agent
+.allowPrivateIPAddress=true in local.json so that Docs downloads the test files
+from the runner, and SMOKE_FILES_HOST set to the runner address it can reach.
 
-Requirements on the runner: python3, docker CLI, pdftotext (poppler-utils),
-selenium (pip) and Google Chrome.
+Requirements on the runner: python3, pdftotext (poppler-utils), selenium (pip),
+Google Chrome or a remote WebDriver, and the DS_EXEC command (docker CLI by default).
 
 Env:
-  SMOKE_JWT_SECRET  JWT secret of the container                  (required)
-  DS_URL            Docs URL from the runner           (default http://localhost)
-  DS_CONTAINER      container name                     (default documentserver)
-  SMOKE_FILES_HOST  host name of the runner seen from the container
-                                                       (default host.docker.internal)
-  SMOKE_ONLY        regex, run only the checks whose name matches
-  SMOKE_ARTIFACTS   directory for browser screenshots (empty = no screenshots)
+  SMOKE_JWT_SECRET    JWT secret of Docs (default: read from local.json via DS_EXEC)
+  SMOKE_JWT_HEADER    JWT header of Docs (default: read from local.json, else Authorization;
+                      local.json also says whether the token goes in the body)
+  DS_URL              Docs URL from the runner           (default http://localhost)
+  DS_CONTAINER        container name                     (default documentserver)
+  DS_SERVICES         supervisor (Docker image) or systemd (DEB/RPM) (default supervisor)
+  DS_EXEC             command prefix that runs a shell script as root on the Docs host;
+                      the script is appended as one argument (default: docker exec
+                      $DS_CONTAINER sh -c for supervisor, sudo sh -c for systemd)
+  SMOKE_FILES_HOST    host name of the runner seen from Docs
+                                                         (default host.docker.internal)
+  EXPECTED_VERSION    version /index.html must report: 9.2.1, 9.2.1.8 or 9.2.1-8 (empty = any)
+  CHECK_ADMINPANEL    true = the admin panel must answer; otherwise HTTP 404 counts as
+                      "not shipped" (Community Edition) and 502/503 as "not running"
+  SELENIUM_REMOTE_URL remote WebDriver instead of a local Chrome (e.g. on arm64)
+  SMOKE_ONLY          regex, run only the checks whose name matches
+  SMOKE_ARTIFACTS     directory for browser screenshots (empty = no screenshots)
+
+The restart check restarts the container $DS_CONTAINER with the local docker CLI
+(supervisor) or the ds-* units through DS_EXEC (systemd).
 """
 import base64
 import hashlib
@@ -39,6 +56,7 @@ import io
 import json
 import os
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -55,10 +73,25 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 DS_URL = os.environ.get("DS_URL", "http://localhost").rstrip("/")
 CONTAINER = os.environ.get("DS_CONTAINER", "documentserver")
+SERVICES = os.environ.get("DS_SERVICES", "supervisor")
+HOST_EXEC = shlex.split(os.environ.get("DS_EXEC", "")) or (
+    ["sudo", "sh", "-c"] if SERVICES == "systemd" else ["docker", "exec", CONTAINER, "sh", "-c"])
 JWT_SECRET = os.environ.get("SMOKE_JWT_SECRET", "")
+JWT_HEADER = os.environ.get("SMOKE_JWT_HEADER", "")
+JWT_IN_BODY = False
 FILES_HOST = os.environ.get("SMOKE_FILES_HOST", "host.docker.internal")
+EXPECTED_VERSION = os.environ.get("EXPECTED_VERSION", "")
+CHECK_ADMINPANEL = os.environ.get("CHECK_ADMINPANEL", "").lower() == "true"
+REMOTE_WEBDRIVER = os.environ.get("SELENIUM_REMOTE_URL", "")
 SMOKE_ONLY = os.environ.get("SMOKE_ONLY", "")
 ARTIFACTS = os.environ.get("SMOKE_ARTIFACTS", "")
+
+# Docs programs: supervisor in the Docker image, systemd units in DEB/RPM
+SERVICE_NAMES = {
+    "supervisor": {"docservice": "ds:docservice", "converter": "ds:converter", "example": "ds:example"},
+    "systemd": {"docservice": "ds-docservice", "converter": "ds-converter", "example": "ds-example"},
+}
+LOCAL_JSON = "/etc/onlyoffice/documentserver/local.json"
 
 CONVERT_TIMEOUT = 180   # seconds per conversion
 SAVE_TIMEOUT = 180      # seconds for an edited document to reach the storage
@@ -116,16 +149,20 @@ def jwt(payload, secret):
 def http(method, path, payload=None, token="valid", timeout=60):
     """token: "valid" | "none" | "wrong" (signed with another secret)."""
     url = path if path.startswith("http") else DS_URL + path
+    signed = payload is not None and token != "none"
+    secret = JWT_SECRET if token == "valid" else JWT_SECRET + "-wrong"
+    if signed and JWT_IN_BODY:
+        # A token in the body signs the request parameters themselves
+        payload = {**payload, "token": jwt(payload, secret)}
     data = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(url, data=data, method=method)
     request.add_header("Accept", "application/json")
     request.add_header("User-Agent", "docs-smoke-test")
     if data is not None:
         request.add_header("Content-Type", "application/json")
-        if token != "none":
-            secret = JWT_SECRET if token == "valid" else JWT_SECRET + "-wrong"
-            # A token in the header carries the request body as "payload"
-            request.add_header("Authorization", "Bearer " + jwt({"payload": payload}, secret))
+    if signed and not JWT_IN_BODY:
+        # A token in the header carries the request body as "payload"
+        request.add_header(JWT_HEADER, "Bearer " + jwt({"payload": payload}, secret))
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, response.read(), response.geturl()
@@ -139,6 +176,27 @@ def get(path, timeout=60):
 
 def docker(*args, timeout=120):
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def on_host(script, timeout=120):
+    """Runs a shell script as root where Docs runs (the container, a VM or this machine)."""
+    return subprocess.run([*HOST_EXEC, script], capture_output=True, text=True, errors="replace", timeout=timeout)
+
+
+def service(role):
+    return SERVICE_NAMES[SERVICES][role]
+
+
+def read_jwt_settings():
+    """The inbox secret, header and token placement Docs checks incoming requests with, from its local.json."""
+    result = on_host(f"cat {LOCAL_JSON}")
+    assert result.returncode == 0, f"cannot read {LOCAL_JSON}: {result.stderr.strip()}"
+    try:
+        coauthoring = json.loads(result.stdout)["services"]["CoAuthoring"]
+        inbox = coauthoring.get("token", {}).get("inbox", {})
+        return coauthoring["secret"]["inbox"]["string"], inbox.get("header", ""), inbox.get("inBody") is True
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise AssertionError(f"no services.CoAuthoring.secret.inbox.string in {LOCAL_JSON}") from error
 
 
 def wait_until(condition, timeout, interval, what):
@@ -380,8 +438,7 @@ FONTS_TIMEOUT = 600      # seconds for the font generator to finish
 
 def fonts_generating():
     # [s] keeps the pattern from matching the grep command line itself
-    return docker("exec", CONTAINER, "sh", "-c",
-                  "grep -qs 'generate-allfont[s]' /proc/[0-9]*/cmdline").returncode == 0
+    return on_host("grep -qs 'generate-allfont[s]' /proc/[0-9]*/cmdline").returncode == 0
 
 
 def wait_for_font_generation(grace=FONTS_SPAWN_GRACE, timeout=FONTS_TIMEOUT, interval=2):
@@ -414,30 +471,85 @@ def healthcheck():
 
 @check
 def example_service():
-    """The example is off by default in the image; the browser checks need it."""
-    result = docker("exec", CONTAINER, "supervisorctl", "start", "ds:example")
+    """The example is off by default in the image and the packages; the browser checks need it."""
+    manager = "supervisorctl" if SERVICES == "supervisor" else "systemctl"
+    result = on_host(f"{manager} start {service('example')}")
     output = result.stdout + result.stderr
-    assert result.returncode == 0 or "already started" in output, f"supervisorctl: {output.strip()}"
+    assert result.returncode == 0 or "already started" in output, f"{manager}: {output.strip()}"
     wait_until(lambda: get("/example/", timeout=10)[0] == 200, 120, 3, "example answering 200")
 
 
+def service_states():
+    """{program: state} of every Docs program; RUNNING / active means it works."""
+    if SERVICES == "supervisor":
+        result = on_host("supervisorctl status")
+        lines = [line.split() for line in result.stdout.splitlines() if line.strip()]
+        assert lines, f"no supervisorctl output: {result.stderr.strip()}"
+        return {fields[0]: fields[1] for fields in lines if len(fields) > 1}
+    result = on_host("systemctl list-units 'ds-*.service' --all --no-legend --plain")
+    assert result.returncode == 0, f"systemctl list-units: {(result.stdout + result.stderr).strip()}"
+    states = {}
+    for line in result.stdout.splitlines():
+        # UNIT LOAD ACTIVE SUB DESCRIPTION; a failed unit may be prefixed with a bullet
+        fields = line.split()
+        unit = next((index for index, field in enumerate(fields) if field.endswith(".service")), None)
+        if unit is not None and len(fields) > unit + 2:
+            states[fields[unit][:-len(".service")]] = fields[unit + 2]
+    return states
+
+
 @check
-def supervisor_programs():
-    result = docker("exec", CONTAINER, "supervisorctl", "status")
-    lines = [line for line in result.stdout.splitlines() if line.strip()]
-    assert lines, f"no supervisorctl output: {result.stderr.strip()}"
-    states = {line.split()[0]: line.split()[1] for line in lines if len(line.split()) > 1}
+def services_running():
+    states = service_states()
     for name, program_state in states.items():
         print(f"    {name}: {program_state}")
+    running = "RUNNING" if SERVICES == "supervisor" else "active"
     problems = [f"{name} is {states.get(name, 'missing')}"
-                for name in ("ds:docservice", "ds:converter", "ds:example")
-                if states.get(name) != "RUNNING"]
+                for name in (service(role) for role in ("docservice", "converter", "example"))
+                if states.get(name) != running]
     problems += [f"{name} is {program_state}" for name, program_state in states.items()
-                 if program_state in ("FATAL", "BACKOFF", "EXITED", "UNKNOWN")]
+                 if program_state in ("FATAL", "BACKOFF", "EXITED", "UNKNOWN", "failed")]
     assert not problems, "; ".join(problems)
 
 
 # ------------------------------------------------------------------ 2. API
+
+@check
+def welcome_page():
+    """The root redirects to the welcome page, which links to the example."""
+    status, body, final_url = get("/")
+    assert status == 200, f"/: HTTP {status} at {final_url}"
+    assert "/welcome" in urllib.parse.urlparse(final_url).path, f"/ did not lead to the welcome page: {final_url}"
+    assert b"example" in body.lower(), "the welcome page has no link to the example"
+
+
+@check
+def version_info():
+    """DocService reports its version; with EXPECTED_VERSION it must be that one (update tests)."""
+    status, body, _ = get("/index.html")
+    text = body.decode("utf-8", "replace").strip()
+    # The Customer Id identifies a real license: never print it, CI logs can be public
+    safe_text = re.sub(r"Customer Id: .*?(?=\. (?:Multitenancy|Alias):|$)", "Customer Id: [redacted]", text)
+    assert status == 200 and "Server is functioning normally" in text, \
+        f"/index.html: HTTP {status}: {safe_text[:200]!r}"
+    found = re.search(r"Version: (\S+?)\. Build: (\S+?)(?:\.|$)", text)
+    assert found, f"no version and build in /index.html: {safe_text[:200]!r}"
+    version, build = found.groups()
+    expected = EXPECTED_VERSION.replace("-", ".")
+    assert not expected or expected in (version, f"{version}.{build}"), \
+        f"expected version {EXPECTED_VERSION}, got {version} build {build}"
+    print(f"    {safe_text[:200]}")
+
+
+@check
+def admin_panel():
+    """The admin panel answers; without CHECK_ADMINPANEL=true it may be absent (404) or stopped (502/503)."""
+    status, body, _ = get("/admin/")
+    if not CHECK_ADMINPANEL and status in (404, 502, 503):
+        print(f"    not {'shipped' if status == 404 else 'running'} on this installation (HTTP {status})")
+        return
+    assert status == 200 and body.strip(), f"/admin/: HTTP {status}"
+
 
 @check
 def editor_static_files():
@@ -564,6 +676,8 @@ def make_driver():
         options.add_argument(argument)
     options.set_capability("goog:loggingPrefs", {"browser": "ALL"})
     options.set_capability("unhandledPromptBehavior", "accept")
+    if REMOTE_WEBDRIVER:
+        return webdriver.Remote(command_executor=REMOTE_WEBDRIVER, options=options)
     return webdriver.Chrome(options=options)
 
 
@@ -675,16 +789,16 @@ def editor_docx_edit_and_save():
     try:
         wait_until(lambda: saved_docx_has_marker(name), SAVE_TIMEOUT, 5, f"saved {name} containing the typed text")
     except AssertionError:
-        print_container_logs()
+        print_service_logs()
         raise
     STATE["saved_docx"] = name
 
 
-def print_container_logs():
+def print_service_logs():
     """The save goes docservice -> callback to the example -> example storage: show both sides."""
     for path in ("/var/log/onlyoffice/documentserver-example/out.log",
                  "/var/log/onlyoffice/documentserver/docservice/out.log"):
-        result = docker("exec", CONTAINER, "tail", "-n", "60", path)
+        result = on_host(f"tail -n 60 {path}")
         print(f"    === {path} ===")
         for line in (result.stdout or result.stderr).splitlines():
             print(f"    {line}")
@@ -719,14 +833,18 @@ def editor_pdf_opens():
 # ------------------------------------------------------------------ 5. restart
 
 @check
-def container_restart():
-    """Restart re-runs the entrypoint on the patched OS: everything must come back."""
+def restart():
+    """A container restart re-runs the entrypoint, a package restart the units: everything must come back."""
     name = need("saved_docx", "editor_docx_edit_and_save")
-    result = docker("restart", "-t", "60", CONTAINER, timeout=180)
-    assert result.returncode == 0, f"docker restart: {result.stderr.strip()}"
+    if SERVICES == "supervisor":
+        result = docker("restart", "-t", "60", CONTAINER, timeout=180)
+    else:
+        units = " ".join(service(role) for role in ("converter", "docservice", "example"))
+        result = on_host(f"systemctl restart {units}", timeout=180)
+    assert result.returncode == 0, f"restart: {result.stderr.strip()}"
     healthcheck()
     example_service()
-    supervisor_programs()
+    services_running()
     assert saved_docx_has_marker(name), f"{name} lost the typed text after the restart"
     print(f"    {name} survived the restart")
     _, content = converted(source("docx"), "docx", "pdf")
@@ -736,11 +854,26 @@ def container_restart():
 # ------------------------------------------------------------------ runner
 
 def main():
-    if not JWT_SECRET:
-        print("SMOKE_JWT_SECRET is not set", file=sys.stderr)
+    global JWT_SECRET, JWT_HEADER, JWT_IN_BODY
+    if SERVICES not in SERVICE_NAMES:
+        print(f"DS_SERVICES must be one of {', '.join(SERVICE_NAMES)}, not {SERVICES!r}", file=sys.stderr)
         return 2
+    try:
+        secret, header, JWT_IN_BODY = read_jwt_settings()
+    except (AssertionError, OSError, subprocess.SubprocessError) as error:
+        if not JWT_SECRET:
+            print(f"SMOKE_JWT_SECRET is not set and {error}", file=sys.stderr)
+            return 2
+        print(f"JWT settings of Docs are not read ({error}), the token goes in the header", flush=True)
+        secret, header = JWT_SECRET, ""
+    if not JWT_SECRET:
+        JWT_SECRET = secret
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::add-mask::{JWT_SECRET}", flush=True)
+    JWT_HEADER = JWT_HEADER or header or "Authorization"
     selected = [fn for fn in CHECKS if not SMOKE_ONLY or re.search(SMOKE_ONLY, fn.__name__)]
-    print(f"Docs: {DS_URL}, container: {CONTAINER}, marker: {MARKER}\n", flush=True)
+    print(f"Docs: {DS_URL}, host: {shlex.join(HOST_EXEC)}, services: {SERVICES}, "
+          f"JWT: {'body' if JWT_IN_BODY else JWT_HEADER}, marker: {MARKER}\n", flush=True)
     results = []
     for fn in selected:
         started = time.monotonic()

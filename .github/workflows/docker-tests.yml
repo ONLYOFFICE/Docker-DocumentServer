@@ -277,6 +277,7 @@ jobs:
             config: activemq.yml
             variables: |
               ACTIVEMQ_VERSION=latest
+              assert_editor=true
 
           - name: ActiveMQ 5.14.3
             edition: ee
@@ -290,7 +291,8 @@ jobs:
             working_directory: tests
             script: ./test.sh
             config: rabbitmq.yml
-            variables: ""
+            variables: |
+              assert_editor=true
 
           - name: RabbitMQ 3
             edition: ee
@@ -320,7 +322,8 @@ jobs:
             working_directory: tests
             script: ./test.sh
             config: redis.yml
-            variables: ""
+            variables: |
+              assert_editor=true
 
           - name: Redis TLS
             edition: ee
@@ -387,6 +390,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends poppler-utils
+
+      - name: Install browser test dependencies
+        if: contains(matrix.variables, 'assert_editor=true')
+        run: pip install --quiet --break-system-packages "selenium==4.27.1"
 
       - name: Run compose test
         shell: bash
