@@ -348,3 +348,11 @@ if [[ ${assert_restart:-false} == true ]]; then
 else
   "${smoke[@]}"
 fi
+
+# Open, edit and save documents in a browser against this scenario's services
+if [[ ${assert_editor:-false} == true ]]; then
+  DS_URL="$url" DS_CONTAINER="$("${compose[@]}" ps -q onlyoffice-documentserver)" \
+    SMOKE_ONLY='^(healthcheck|example_service|services_running|welcome_page|version_info|admin_panel|command_|editor_)' \
+    SMOKE_TITLE="editor: $config" SMOKE_ARTIFACTS="${TEST_ARTIFACTS_DIR:+$TEST_ARTIFACTS_DIR/screenshots}" \
+    python3 "$test_directory/../.github/scripts/smoke.py"
+fi
