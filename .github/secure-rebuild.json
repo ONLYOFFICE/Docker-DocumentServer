@@ -1,12 +1,12 @@
 {
   "releases": {
-    "v9": [
+    "v10": [
       {
-        "source_tag": "9.4.1.15",
-        "release_tag": "9.4.1.2",
+        "source_tag": "10.0.2.5",
+        "release_tag": "10.0.2.1",
         "short_tags": [
-          "9.4.1",
-          "9.4"
+          "10.0.2",
+          "10.0"
         ],
         "editions": {
           "-ee": {
@@ -14,6 +14,54 @@
           },
           "-de": {
             "latest": true
+          }
+        }
+      },
+      {
+        "source_tag": "10.0.0.169",
+        "release_tag": "10.0.0.1",
+        "short_tags": [
+          "10.0.0"
+        ],
+        "editions": {
+          "-ee": {
+            "latest": false
+          },
+          "-de": {
+            "latest": false
+          }
+        }
+      }
+    ],
+    "v9": [
+      {
+        "source_tag": "9.4.2.3",
+        "release_tag": "9.4.2.1",
+        "short_tags": [
+          "9.4.2",
+          "9.4"
+        ],
+        "editions": {
+          "-ee": {
+            "latest": false
+          },
+          "-de": {
+            "latest": false
+          }
+        }
+      },
+      {
+        "source_tag": "9.4.1.15",
+        "release_tag": "9.4.1.2",
+        "short_tags": [
+          "9.4.1"
+        ],
+        "editions": {
+          "-ee": {
+            "latest": false
+          },
+          "-de": {
+            "latest": false
           }
         }
       },
@@ -164,8 +212,52 @@
             "latest": false
           }
         }
+      },
+      {
+        "source_tag": "9.0.3.29",
+        "release_tag": "9.0.3.1",
+        "short_tags": [
+          "9.0.3"
+        ],
+        "editions": {
+          "-ee": {
+            "latest": false
+          },
+          "-de": {
+            "latest": false
+          }
+        }
+      },
+      {
+        "source_tag": "9.0.2.9",
+        "release_tag": "9.0.2.1",
+        "short_tags": [
+          "9.0.2"
+        ],
+        "editions": {
+          "-ee": {
+            "latest": false
+          },
+          "-de": {
+            "latest": false
+          }
+        }
+      },
+      {
+        "source_tag": "9.0.0.168",
+        "release_tag": "9.0.0.1",
+        "short_tags": [
+          "9.0.0"
+        ],
+        "editions": {
+          "-ee": {
+            "latest": false
+          },
+          "-de": {
+            "latest": false
+          }
+        }
       }
     ]
   }
 }
-
