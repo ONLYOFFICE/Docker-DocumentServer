@@ -2,6 +2,7 @@
 * [Functionality](#functionality)
 * [Recommended System Requirements](#recommended-system-requirements)
 * [Running Docker Image](#running-docker-image)
+* [Stopping Docker Container](#stopping-docker-container)
 * [Configuring Docker Image](#configuring-docker-image)
     - [Storing Data](#storing-data)
     - [Running ONLYOFFICE Document Server on Different Port](#running-onlyoffice-document-server-on-different-port)
@@ -62,9 +63,22 @@ ONLYOFFICE Docs offer support for plugins allowing you to add specific features 
 
 ## Running Docker Image
 
-    sudo docker run -i -t -d -p 80:80 onlyoffice/documentserver
+    sudo docker run -i -t -d -p 80:80 --stop-timeout 60 onlyoffice/documentserver
 
 Use this command if you wish to install ONLYOFFICE Document Server separately. To install ONLYOFFICE Document Server integrated with Community and Mail Servers, refer to the corresponding instructions below.
+
+## Stopping Docker Container
+
+When the container gets a stop signal (`docker stop`, `docker compose down`, an update that recreates the container), it disconnects the editors and saves the documents that are open for editing, then exits. This takes at least 30 seconds plus the time to save each open document. Docker waits only 10 seconds by default and then kills the container: the documents that are not saved by then do not get the edits.
+
+Give the container a longer stop timeout:
+
+* `--stop-timeout 60` in `docker run`, or `docker stop -t 60 <CONTAINER>`;
+* `stop_grace_period: 60s` in Docker Compose (the compose files of this repository set it).
+
+With many documents open, 60 seconds may not be enough. Save them before you stop such a container, and wait until the command finishes (it may take a long time):
+
+    sudo docker exec <CONTAINER> documentserver-prepare4shutdown
 
 ## Configuring Docker Image
 
@@ -85,7 +99,7 @@ To get access to your data from outside the container, you need to mount the vol
 **Community Edition:**
 
 ```bash
-    sudo docker run -i -t -d -p 80:80 \
+    sudo docker run -i -t -d -p 80:80 --stop-timeout 60 \
         -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice  \
         -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data  \
         -v /app/onlyoffice/DocumentServer/lib:/var/lib/onlyoffice \
@@ -95,7 +109,7 @@ To get access to your data from outside the container, you need to mount the vol
 **Enterprise/Developer Edition** — PostgreSQL, RabbitMQ and Redis are bundled in the image:
 
 ```bash
-    sudo docker run -i -t -d -p 80:80 \
+    sudo docker run -i -t -d -p 80:80 --stop-timeout 60 \
         -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
         -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
         -v /app/onlyoffice/DocumentServer/lib:/var/lib/onlyoffice \
@@ -118,11 +132,11 @@ The image build checks the downloaded `.deb` package against the SHA256 listed i
 
 To change the port, use the -p command. E.g.: to make your portal accessible via port 8080 execute the following command:
 
-    sudo docker run -i -t -d -p 8080:80 onlyoffice/documentserver
+    sudo docker run -i -t -d -p 8080:80 --stop-timeout 60 onlyoffice/documentserver
 
 ### Running ONLYOFFICE Document Server using HTTPS
 
-        sudo docker run -i -t -d -p 443:443 \
+        sudo docker run -i -t -d -p 443:443 --stop-timeout 60 \
         -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data  onlyoffice/documentserver
 
 Access to the ONLYOFFICE application can be secured using SSL so as to prevent unauthorized access. While a CA certified SSL certificate allows for verification of trust via the CA, a self-signed certificate can also provide an equal level of trust verification as long as each client takes some additional steps to verify the identity of your website. Below the instructions on achieving this are provided.
@@ -141,7 +155,7 @@ When using CA certified certificates (e.g. [Let's Encrypt](https://letsencrypt.o
 
 #### Using the automatically generated Let's Encrypt SSL Certificates
 
-        sudo docker run -i -t -d -p 80:80 -p 443:443 \
+        sudo docker run -i -t -d -p 80:80 -p 443:443 --stop-timeout 60 \
         -v /app/onlyoffice/DocumentServer/letsencrypt:/etc/letsencrypt \
         -e LETS_ENCRYPT_DOMAIN=your_domain -e LETS_ENCRYPT_MAIL=your_mail  onlyoffice/documentserver
 
@@ -368,7 +382,7 @@ Due to the operational characteristic, **Document Server** saves a document only
 sudo docker exec <CONTAINER> documentserver-prepare4shutdown
 ```
 
-Please note, that both executing the script and disconnecting users may take a long time (up to 5 minutes).
+Please note, that both executing the script and disconnecting users may take a long time (up to 5 minutes). A plain stop of the container also saves the open documents if its stop timeout is long enough, see [Stopping Docker Container](#stopping-docker-container).
 
 ## Project Information
 

@@ -297,6 +297,8 @@ clean_exit() {
   GRACEFUL_EXIT=true
   [[ -z "$CHILD" ]] || kill -s SIGTERM "$CHILD" 2>/dev/null
   if [ "${ONLYOFFICE_DATA_CONTAINER}" == "false" ] && [ "${ONLYOFFICE_DATA_CONTAINER_HOST}" == "localhost" ]; then
+    # Docker kills the container when its stop timeout ends, and the saves still running are lost.
+    echo "Stop requested; saving the open documents needs a stop timeout of at least 60 seconds (docker stop -t, stop_grace_period)"
     /usr/bin/documentserver-prepare4shutdown
   fi
   exit
