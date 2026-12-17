@@ -442,10 +442,11 @@ def fonts_generating():
 
 
 def wait_for_font_generation(grace=FONTS_SPAWN_GRACE, timeout=FONTS_TIMEOUT, interval=2):
-    """Waits for the font generator the entrypoint runs in the background; at its end it restarts
-    docservice, dropping open editors. Done when the generator was seen and is gone, or when it
-    did not appear within `grace` seconds: the entrypoint spawns it right after nginx starts (the
-    healthcheck can be green a moment before), so a missing process alone is not "finished"."""
+    """Waits for the font generator the entrypoint runs in the background. Builds without the
+    Bug 86199 fix restart docservice when it ends, dropping open editors; fixed builds keep it
+    running. Done when the generator was seen and is gone, or when it did not appear within `grace`
+    seconds: the entrypoint spawns it right after nginx starts (the healthcheck can be green a
+    moment before), so a missing process alone is not "finished"."""
     started = time.monotonic()
     seen = False
     while time.monotonic() - started < timeout:
