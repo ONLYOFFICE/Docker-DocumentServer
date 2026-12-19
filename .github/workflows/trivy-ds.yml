@@ -119,13 +119,13 @@ jobs:
             SARIF="sarif/${EDITION}.sarif"
             # Any failure (missing image, registry or DB error, unreadable report) marks this image and goes on to the next one.
             # --severity would drop MEDIUM/LOW secrets too, so jq cuts only the vulnerabilities to HIGH/CRITICAL.
-            # The SARIF reuses the filtered report and gets its own code scanning category per image.
+            # The SARIF reuses the filtered report; the id ends in / because code scanning takes the category from the part before the last /.
             if ! trivy image --quiet --format json --output "${REPORT}.all" --ignore-unfixed --platform "$PLATFORM" \
                    --scanners vuln,secret --ignorefile "$IGNORE_FILE" "$IMAGE" \
                || ! jq '.Results[]? |= (if .Vulnerabilities then .Vulnerabilities |= map(select(.Severity == "HIGH" or .Severity == "CRITICAL")) else . end)' \
                    "${REPORT}.all" > "$REPORT" \
                || ! trivy convert --quiet --format sarif --output "${SARIF}.tmp" "$REPORT" \
-               || ! jq --arg id "trivy-${EDITION}" '.runs[].automationDetails.id = $id' "${SARIF}.tmp" > "$SARIF" \
+               || ! jq --arg id "trivy-${EDITION}/" '.runs[].automationDetails.id = $id' "${SARIF}.tmp" > "$SARIF" \
                || ! COUNTS="$(jq -r "$JQ_COUNTS" "$REPORT")"; then
               rm -f "${REPORT}.all" "$REPORT" "${SARIF}.tmp" "$SARIF"
               echo "::error::Trivy failed to scan ${IMAGE_NAME}"
