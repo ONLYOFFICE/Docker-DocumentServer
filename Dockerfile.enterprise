@@ -48,6 +48,7 @@ RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --batch -
     rm -f client.zip sqlplus.zip && \
     mv /usr/share/instantclient_${ORACLE_DIR} /usr/share/instantclient && \
     find /usr/lib /lib -name "libaio.so.1*" ! -name "libaio.so.1" -execdir ln -sf {} libaio.so.1 \; && \
+    echo /usr/share/instantclient > /etc/ld.so.conf.d/oracle-instantclient.conf && ldconfig && \
     apt-get -yq purge --auto-remove unzip && \
     rm -rf /var/lib/apt/lists/*
 
