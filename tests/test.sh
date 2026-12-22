@@ -235,6 +235,10 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 EOF
+# The outbound-proxy of GitHub holds 127.0.0.2:443 on some runners (actions/runner-images#15496), so HTTPS is published on 127.0.0.1 only; !override needs Compose 2.24.4
+if grep -qw '443:443' "$config"; then
+  printf '    ports: !override\n      - "80:80"\n      - "127.0.0.1:443:443"\n' >> "$test_override"
+fi
 compose+=(-f "$test_override")
 
 # Run test environment
