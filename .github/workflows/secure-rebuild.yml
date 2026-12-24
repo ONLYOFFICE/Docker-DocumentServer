@@ -16,14 +16,23 @@ on:
         required: false
         default: false
 
+# Shared with stable-build: a release and a secure rebuild never run at the same time,
+# otherwise the rebuild could retag latest/short tags back to an older release.
+# GitHub keeps only one pending run per group: a newer queued run cancels the
+# pending one (never the running one). Re-run a cancelled release by hand; a
+# cancelled scheduled rebuild runs again next week.
 concurrency:
-  group: secure-rebuild
+  group: docs-publish
   cancel-in-progress: false
 
 env:
   COMPANY_NAME: "onlyoffice"
   PRODUCT_NAME: "documentserver"
   REBUILD_CONFIG: ".github/secure-rebuild.json"
+
+# Jobs that need more grant it in their own permissions block.
+permissions:
+  contents: read
 
 jobs:
   prepare:
@@ -36,7 +45,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Validate rebuild config
         run: |
@@ -182,35 +191,33 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
 
     steps:
-      - name: Free Disk Space (Ubuntu)
-        uses: jlumbroso/free-disk-space@main
-        with:
-          # this might remove tools that are actually needed,
-          # if set to "true" but frees about 6 GB
-          tool-cache: false
+      # Inline instead of a third-party action: this job holds the Docker Hub
+      # token and id-token: write (Bug 85625). Same as jlumbroso/free-disk-space
+      # with only android: true, for the multi-arch --no-cache build.
+      - name: Free disk space
+        run: |
+          set -euo pipefail
 
-          # all of these default to true, but feel free to set to
-          # "false" if necessary for your workflow
-          android: true
-          dotnet: false
-          haskell: false
-          large-packages: false
-          docker-images: false
-          swap-storage: false
+          df -h /
+          if [ -d /usr/local/lib/android ]; then
+            sudo du -sh /usr/local/lib/android
+            sudo rm -rf /usr/local/lib/android
+          fi
+          df -h /
 
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: v${{ matrix.source_tag }}
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
@@ -250,6 +257,8 @@ jobs:
             --provenance=mode=max \
             --file "${DOCKERFILE}" \
             --metadata-file metadata.json \
+            --pull \
+            --no-cache \
             --push \
             .
 
@@ -278,7 +287,7 @@ jobs:
           echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
 
       - name: Attest secure image
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: docker.io/${{ steps.image.outputs.name }}
           subject-digest: ${{ steps.image.outputs.digest }}
@@ -294,7 +303,7 @@ jobs:
           docker builder prune -af
 
       - name: Checkout smoke tests
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           path: smoke-ci
@@ -366,7 +375,7 @@ jobs:
 
       - name: Upload smoke screenshots
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: smoke-${{ matrix.source_tag }}${{ matrix.edition }}
           path: ${{ runner.temp }}/smoke-artifacts/
@@ -404,113 +413,130 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
           password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
 
+      # Retried inline instead of a third-party action: this job holds the
+      # Docker Hub token (Bug 85625). The retag only moves tags, so a rerun
+      # is safe; each attempt is limited to 60 minutes, 3 attempts.
       - name: Retag all releases in order
-        uses: nick-fields/retry@v4
         env:
           PRODUCT_NAME: ${{ env.PRODUCT_NAME }}
           REBUILD_CONFIG: ${{ env.REBUILD_CONFIG }}
-        with:
-          timeout_minutes: 60
-          max_attempts: 3
-          retry_wait_seconds: 60
-          command: |
-            set -euo pipefail
+        run: |
+          set -euo pipefail
 
-            # Build the ordered retag list, applying the same
-            # "latest source_tag per minor" filter as the build matrix.
-            #
-            # reverse: oldest releases (bottom of JSON) are pushed first,
-            # newest (top of JSON) last — so newest end up at the top of
-            # Docker Hub's tag list, which sorts by push time.
-            RETAG="$(jq -c '
-              def ver_key: [splits("\\.")] | map(tonumber);
-              [
-                .releases
-                | to_entries[]
-                | .value
-                | group_by(.release_tag | split(".") | .[0:3] | join("."))
-                | map(
-                    (max_by(.source_tag | ver_key) | .source_tag) as $latest_src
-                    | map(select(.source_tag == $latest_src))
-                  )
-                | add[]
-                | . as $release
-                | $release.editions
-                | to_entries[]
-                | {
-                    source_tag: $release.source_tag,
-                    release_tag: $release.release_tag,
-                    short_tags: ($release.short_tags | join(",")),
-                    is_latest: (.value.latest | tostring),
-                    edition: .key,
-                    sort_key: ($release.release_tag | ver_key)
-                  }
-              ]
-              | sort_by(.sort_key)
-            ' "${REBUILD_CONFIG}")"
+          RETAG_SCRIPT="${RUNNER_TEMP}/retag.sh"
+          cat > "${RETAG_SCRIPT}" <<'RETAG_EOF'
+          set -euo pipefail
 
-            COUNT="$(jq 'length' <<< "${RETAG}")"
+          # Build the ordered retag list, applying the same
+          # "latest source_tag per minor" filter as the build matrix.
+          #
+          # reverse: oldest releases (bottom of JSON) are pushed first,
+          # newest (top of JSON) last — so newest end up at the top of
+          # Docker Hub's tag list, which sorts by push time.
+          RETAG="$(jq -c '
+            def ver_key: [splits("\\.")] | map(tonumber);
+            [
+              .releases
+              | to_entries[]
+              | .value
+              | group_by(.release_tag | split(".") | .[0:3] | join("."))
+              | map(
+                  (max_by(.source_tag | ver_key) | .source_tag) as $latest_src
+                  | map(select(.source_tag == $latest_src))
+                )
+              | add[]
+              | . as $release
+              | $release.editions
+              | to_entries[]
+              | {
+                  source_tag: $release.source_tag,
+                  release_tag: $release.release_tag,
+                  short_tags: ($release.short_tags | join(",")),
+                  is_latest: (.value.latest | tostring),
+                  edition: .key,
+                  sort_key: ($release.release_tag | ver_key)
+                }
+            ]
+            | sort_by(.sort_key)
+          ' "${REBUILD_CONFIG}")"
 
-            if [ "${COUNT}" -eq 0 ]; then
-              echo "Retag list is empty" >&2
+          COUNT="$(jq 'length' <<< "${RETAG}")"
+
+          if [ "${COUNT}" -eq 0 ]; then
+            echo "Retag list is empty" >&2
+            exit 1
+          fi
+
+          echo "Retagging ${COUNT} entries (oldest first)"
+
+          for i in $(seq 0 $((COUNT - 1))); do
+            ENTRY="$(jq -c ".[${i}]" <<< "${RETAG}")"
+
+            SOURCE_TAG="$(jq -r '.source_tag'  <<< "${ENTRY}")"
+            RELEASE_TAG="$(jq -r '.release_tag' <<< "${ENTRY}")"
+            SHORT_TAGS="$(jq -r '.short_tags'   <<< "${ENTRY}")"
+            IS_LATEST="$(jq -r '.is_latest'     <<< "${ENTRY}")"
+            EDITION="$(jq -r '.edition'         <<< "${ENTRY}")"
+
+            RELEASE_IMAGE="${COMPANY_NAME}/${PRODUCT_NAME}${EDITION}"
+            SRC_IMAGE="${COMPANY_NAME}/4testing-${PRODUCT_NAME}${EDITION}:${SOURCE_TAG}-secure"
+
+            echo "=============================================="
+            echo "Source image:  ${SRC_IMAGE}"
+            echo "Release image: ${RELEASE_IMAGE}"
+            echo "Release tag:   ${RELEASE_TAG}"
+            echo "Short tags:    ${SHORT_TAGS}"
+            echo "Latest:        ${IS_LATEST}"
+
+            docker buildx imagetools inspect "${SRC_IMAGE}"
+
+            PUSH_TAGS=(
+              --tag "${RELEASE_IMAGE}:${RELEASE_TAG}"
+            )
+
+            if [ -n "${SHORT_TAGS}" ]; then
+              IFS=',' read -r -a SHORTS <<< "${SHORT_TAGS}"
+              for tag in "${SHORTS[@]}"; do
+                if [ -n "${tag}" ]; then
+                  PUSH_TAGS+=( --tag "${RELEASE_IMAGE}:${tag}" )
+                fi
+              done
+            fi
+
+            if [ "${IS_LATEST}" = "true" ]; then
+              PUSH_TAGS+=( --tag "${RELEASE_IMAGE}:latest" )
+            fi
+
+            docker buildx imagetools create \
+              "${PUSH_TAGS[@]}" \
+              "${SRC_IMAGE}"
+
+            docker buildx imagetools inspect \
+              "${RELEASE_IMAGE}:${RELEASE_TAG}"
+          done
+          RETAG_EOF
+
+          for attempt in 1 2 3; do
+            if timeout 60m bash "${RETAG_SCRIPT}"; then
+              exit 0
+            fi
+
+            if [ "${attempt}" -eq 3 ]; then
+              echo "Retag failed after ${attempt} attempts" >&2
               exit 1
             fi
 
-            echo "Retagging ${COUNT} entries (oldest first)"
-
-            for i in $(seq 0 $((COUNT - 1))); do
-              ENTRY="$(jq -c ".[${i}]" <<< "${RETAG}")"
-
-              SOURCE_TAG="$(jq -r '.source_tag'  <<< "${ENTRY}")"
-              RELEASE_TAG="$(jq -r '.release_tag' <<< "${ENTRY}")"
-              SHORT_TAGS="$(jq -r '.short_tags'   <<< "${ENTRY}")"
-              IS_LATEST="$(jq -r '.is_latest'     <<< "${ENTRY}")"
-              EDITION="$(jq -r '.edition'         <<< "${ENTRY}")"
-
-              RELEASE_IMAGE="${COMPANY_NAME}/${PRODUCT_NAME}${EDITION}"
-              SRC_IMAGE="${COMPANY_NAME}/4testing-${PRODUCT_NAME}${EDITION}:${SOURCE_TAG}-secure"
-
-              echo "=============================================="
-              echo "Source image:  ${SRC_IMAGE}"
-              echo "Release image: ${RELEASE_IMAGE}"
-              echo "Release tag:   ${RELEASE_TAG}"
-              echo "Short tags:    ${SHORT_TAGS}"
-              echo "Latest:        ${IS_LATEST}"
-
-              docker buildx imagetools inspect "${SRC_IMAGE}"
-
-              PUSH_TAGS=(
-                --tag "${RELEASE_IMAGE}:${RELEASE_TAG}"
-              )
-
-              if [ -n "${SHORT_TAGS}" ]; then
-                IFS=',' read -r -a SHORTS <<< "${SHORT_TAGS}"
-                for tag in "${SHORTS[@]}"; do
-                  if [ -n "${tag}" ]; then
-                    PUSH_TAGS+=( --tag "${RELEASE_IMAGE}:${tag}" )
-                  fi
-                done
-              fi
-
-              if [ "${IS_LATEST}" = "true" ]; then
-                PUSH_TAGS+=( --tag "${RELEASE_IMAGE}:latest" )
-              fi
-
-              docker buildx imagetools create \
-                "${PUSH_TAGS[@]}" \
-                "${SRC_IMAGE}"
-
-              docker buildx imagetools inspect \
-                "${RELEASE_IMAGE}:${RELEASE_TAG}"
-            done
+            echo "Retag attempt ${attempt} failed, retrying in 60 seconds" >&2
+            sleep 60
+          done
