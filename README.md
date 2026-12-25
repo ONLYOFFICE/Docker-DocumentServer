@@ -70,11 +70,13 @@ Use this command if you wish to install ONLYOFFICE Document Server separately. T
 
 ## Updating Docker Container
 
-Pull the new image before you remove the old container. If the pull fails, the old container keeps running:
+Pull the new image before you stop the old container: if the pull fails, the old container keeps running. Save the open documents, this may take a long time:
 
-    sudo docker pull onlyoffice/documentserver && sudo docker stop -t 60 <CONTAINER> && sudo docker rm <CONTAINER>
+    sudo docker pull onlyoffice/documentserver && sudo docker exec <CONTAINER> documentserver-prepare4shutdown && sudo docker stop -t 60 <CONTAINER>
 
-Then start the new container with the same `docker run` options and volumes as the old one. With Docker Compose run `docker compose pull && docker compose up -d`.
+Then start the new container under another name, with the same `docker run` options as the old one and `--volumes-from <CONTAINER>`. It takes over all volumes of the old container, also those that you did not mount yourself: without them the new container has another JWT secret and no certificates. When it works, remove the old one with `sudo docker rm <CONTAINER>`.
+
+With Docker Compose run `docker compose pull && docker compose up -d`, it keeps the volumes.
 
 ## Stopping Docker Container
 
@@ -381,7 +383,7 @@ For more information, visit the official [Docker manual site](https://docs.docke
 
 As a relatively new project Docker is being worked on and actively developed by its community. So it's recommended to use the latest version of Docker, because the issues that you encounter might have already been fixed with a newer Docker release.
 
-**The image is not pulled: `failed to register layer: ... archive/tar: invalid tar header`.** The image layers are compressed with zstd, which Docker Engine before 23.0 cannot unpack. Some distributions ship such a version, for example `docker.io` 20.10 in Debian 11 and 12. [Install the current version](https://docs.docker.com/engine/install/) from the Docker repository; the containers and volumes stay, but the containers stop during the update.
+**The image is not pulled: `failed to register layer: ... archive/tar: invalid tar header`.** The image layers are compressed with zstd, which Docker Engine before 23.0 cannot unpack. Some distributions ship such a version, for example `docker.io` 20.10 in Debian 11 and 12. [Install the current version](https://docs.docker.com/engine/install/) from the Docker repository. With the storage driver `overlay2` the containers and volumes stay, and the containers stop only during the update. Docker 25 and later does not start with `aufs`, `devicemapper` or `overlay`: check yours with `docker info --format '{{.Driver}}'`.
 
 The known Docker issue with ONLYOFFICE Document Server with rpm-based distributives is that sometimes the processes fail to start inside Docker container. Fedora and RHEL/CentOS users should try disabling SELinux with setenforce 0. If it fixes the issue then you can either stick with SELinux disabled which is not recommended by Red Hat, or switch to using Ubuntu.
 
