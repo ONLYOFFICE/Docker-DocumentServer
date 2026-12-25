@@ -146,7 +146,6 @@ jobs:
           PLATFORM: linux/${{ matrix.platform }}
           BUILD_NUMBER: ${{ github.event.inputs.build }}
           EDITION: ${{ matrix.edition }}
-          IMAGE: ${{ matrix.image }}
           PACKAGE_BASEURL: ${{ secrets.REPO_BASEURL }}
         run: |
           set -eux
@@ -178,18 +177,16 @@ jobs:
 
           ### ==>> Build and push images at this step ###
 
-          docker buildx bake --sbom=true \
-                             --provenance=mode=max \
-                             --metadata-file metadata.json \
-                             -f docker-bake.hcl "${IMAGE}" --push
+          # The script is shared with secure-rebuild: change the build command in it
+          bash .github/scripts/build-image.sh
           echo "DONE: Build success"
         shell: bash
 
       - name: Extract digest and image name
         id: image
         run: |
-          NAME=$(jq -r '."${{ matrix.image }}"."image.name" | split(",")[0]' metadata.json)
-          DIGEST=$(jq -r '."${{ matrix.image }}"."containerimage.digest"' metadata.json)
+          NAME=$(jq -r '."image.name" | split(",")[0]' metadata.json)
+          DIGEST=$(jq -r '."containerimage.digest"' metadata.json)
           REPO="${NAME%:*}"
           echo "name=$REPO" >> "$GITHUB_OUTPUT"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"

@@ -24,6 +24,7 @@ fonts/                  — Extra fonts copied into /usr/share/fonts/truetype/ a
 oracle/                 — Oracle SQLPlus wrapper (EE/DE only)
 .github/workflows/      — CI: 4testing-build (bake + smoke + Trivy), docker-tests (weekly test matrix), stable-build, secure-rebuild, ZAP scan
 .github/workflows/trivy-ds.yml — Trivy scan of the multi-arch images of all editions after make-images (release/hotfix; amd64, or arm64 when only arm64 is built): public counts only, findings to code scanning; the ga-common Telegram digest reads the "Trivy <tag> (<branch>)" annotation of the "Scan" job, keep in sync; pin in TRIVY_VERSION, accepted findings in .github/trivyignore.yaml
+.github/scripts/build-image.sh — Build and push command of 4testing-build; secure-rebuild runs the copy from the release tag and falls back to its own command for tags without it, so its path, variables and metadata.json are a contract
 .github/scripts/smoke.py — Smoke tests run against built images by 4testing-build and secure-rebuild
 .gitea/workflows/shellcheck.yml — ShellCheck of run-document-server.sh on PRs
 ```
@@ -57,10 +58,11 @@ architecture. Use `--build-arg PACKAGE_VERSION=<version>` and
 the `PACKAGE_BASEURL` environment variable, because build arguments are recorded in the provenance.
 The `.deb` sha256 is taken from the signed apt repository for the default
 `PACKAGE_BASEURL`; pass `--build-arg PACKAGE_SHA256=<sha256>` to verify a custom one.
-CI uses `docker buildx bake -f docker-bake.hcl documentserver` with the variables
-set in `.github/workflows/4testing-build.yml`.
-The `output` of the bake target makes the layers zstd, so the image needs Docker 23.0 or later; `secure-rebuild.yml`
-takes it from the bake file of the release tag (`bake --print`), older releases stay gzip. A plain `docker build` is not affected.
+CI uses `docker buildx bake -f docker-bake.hcl documentserver` through
+`.github/scripts/build-image.sh`, with the variables set in
+`.github/workflows/4testing-build.yml`.
+The `output` of the bake target makes the layers zstd, so the image needs Docker 23.0 or later. `secure-rebuild.yml` builds a
+release with the script and the bake file of its tag, so releases before 10.1 stay gzip. A plain `docker build` is not affected.
 
 ## Key Patterns
 
