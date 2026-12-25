@@ -70,13 +70,24 @@ Use this command if you wish to install ONLYOFFICE Document Server separately. T
 
 ## Updating Docker Container
 
-Pull the new image before you stop the old container: if the pull fails, the old container keeps running. Save the open documents, this may take a long time:
+1. Pull the new image first: if the pull fails, the old container keeps running. For the Enterprise and Developer Editions the image is `onlyoffice/documentserver-ee` or `onlyoffice/documentserver-de`.
 
-    sudo docker pull onlyoffice/documentserver && sudo docker exec <CONTAINER> documentserver-prepare4shutdown && sudo docker stop -t 60 <CONTAINER>
+        sudo docker pull onlyoffice/documentserver
 
-Then start the new container under another name, with the same `docker run` options as the old one and `--volumes-from <CONTAINER>`. It takes over all volumes of the old container, also those that you did not mount yourself: without them the new container has another JWT secret and no certificates. When it works, remove the old one with `sudo docker rm <CONTAINER>`.
+2. Up to version 10.0.4 the generated JWT secret and `/etc/letsencrypt` are not on a volume. If you use them, print the secret and copy the certificates now, and add `-e JWT_SECRET=<SECRET>` and `-v "$PWD/letsencrypt:/etc/letsencrypt"` to the options of the new container.
 
-With Docker Compose run `docker compose pull && docker compose up -d`, it keeps the volumes.
+        sudo docker exec <CONTAINER> documentserver-jwt-status.sh
+        sudo docker cp <CONTAINER>:/etc/letsencrypt ./letsencrypt
+
+3. Save the open documents, this may take a long time, and stop the old container.
+
+        sudo docker exec <CONTAINER> documentserver-prepare4shutdown.sh && sudo docker stop -t 60 <CONTAINER>
+
+4. Start the new container under another name, with the same `docker run` options as the old one and `--volumes-from <CONTAINER>`: it takes over all volumes of the old container, also those that you did not mount yourself. When it works, remove the old one with `sudo docker rm <CONTAINER>`.
+
+With Docker Compose the volumes stay. After step 2, if it applies to you, one command does the rest:
+
+    docker compose pull && docker compose exec onlyoffice-documentserver documentserver-prepare4shutdown.sh && docker compose stop && docker compose up -d
 
 ## Stopping Docker Container
 
@@ -273,7 +284,7 @@ The `DB_PWD`, `JWT_SECRET`, `SECURE_LINK_SECRET`, `AMQP_URI` and `REDIS_SERVER_P
 The following dependency parameters are supported only in Enterprise and Developer editions.
 
 - **ADMINPANEL_ENABLED**: Enables admin panel service autostart. Defaults to `true`.
-- **DB_TYPE**: The database type. Supported values are `postgres`, `mariadb`, `mysql`, `dameng`, `mssql` or `oracle`. Defaults to `postgres`.
+- **DB_TYPE**: The database type. Supported values are `postgres`, `mariadb`, `mysql`, `dameng`, `mssql` or `oracle`. Defaults to `postgres`. An Oracle database needs one of the character sets that the bundled Instant Client Light supports: AL32UTF8, UTF8, AL16UTF16, US7ASCII, WE8DEC, WE8ISO8859P1 or WE8MSWIN1252.
 - **DB_HOST**: The IP address or the name of the host where the database server is running.
 - **DB_PORT**: The database server port number.
 - **DB_NAME**: The name of a database to use. Should be existing on container startup.
@@ -383,7 +394,9 @@ For more information, visit the official [Docker manual site](https://docs.docke
 
 As a relatively new project Docker is being worked on and actively developed by its community. So it's recommended to use the latest version of Docker, because the issues that you encounter might have already been fixed with a newer Docker release.
 
-**The image is not pulled: `failed to register layer: ... archive/tar: invalid tar header`.** The image layers are compressed with zstd, which Docker Engine before 23.0 cannot unpack. Some distributions ship such a version, for example `docker.io` 20.10 in Debian 11 and 12. [Install the current version](https://docs.docker.com/engine/install/) from the Docker repository. With the storage driver `overlay2` the containers and volumes stay, and the containers stop only during the update. Docker 25 and later does not start with `aufs`, `devicemapper` or `overlay`: check yours with `docker info --format '{{.Driver}}'`.
+**The image is not pulled: `failed to register layer: ... archive/tar: invalid tar header`.** The image layers are compressed with zstd, which Docker Engine before 23.0 cannot unpack. Some distributions ship such a version, for example `docker.io` 20.10 in Debian 11 and 12. [Install the current version](https://docs.docker.com/engine/install/) from the Docker repository. Before that save the open documents and stop the container (step 3 of [Updating Docker Container](#updating-docker-container)), after it run `sudo docker start <CONTAINER>`. This keeps the containers and volumes with the storage driver `overlay2`. Docker 25 and later does not start with `aufs`, `devicemapper` or `overlay`: check yours with `docker info --format '{{.Driver}}'`.
+
+**An image built on top of this one misses a MySQL tool, the JIT of PostgreSQL or the sources of the locales.** They are left out to keep the image small. Remove `/etc/dpkg/dpkg.cfg.d/slim-image` (Enterprise and Developer Editions) and reinstall the package, for example `apt-get install --reinstall mysql-client-8.0` or `locales`.
 
 The known Docker issue with ONLYOFFICE Document Server with rpm-based distributives is that sometimes the processes fail to start inside Docker container. Fedora and RHEL/CentOS users should try disabling SELinux with setenforce 0. If it fixes the issue then you can either stick with SELinux disabled which is not recommended by Red Hat, or switch to using Ubuntu.
 
