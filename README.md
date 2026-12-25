@@ -30,7 +30,7 @@ Starting from version 6.0, Document Server is distributed as ONLYOFFICE Docs. It
 
 ONLYOFFICE Docs can be used as a part of [ONLYOFFICE DocSpace](https://www.onlyoffice.com/docspace.aspx) and ONLYOFFICE Workspace, or with [third-party sync&share solutions](https://www.onlyoffice.com/all-connectors.aspx) (e.g. Odoo, Moodle, Nextcloud, ownCloud, Seafile, etc.) to enable collaborative editing within their interface.
 
-***Important*** Since version 10.1 the image needs Docker Engine 23.0 or later. Check your version with `docker version --format '{{.Server.Version}}'` before you install or update; on an older one the pull fails, see [Docker Issues](#docker-issues).
+***Important*** Since version 10.1 the image needs Docker Engine 23.0 or later. Check your version with `docker version --format '{{.Server.Version}}'` before you install or update; on an older one the pull fails, see [Docker Issues](#docker-issues). Other runtimes need support for zstd layers too, for example containerd 1.5 or later.
 
 ## Functionality ##
 
@@ -58,7 +58,7 @@ ONLYOFFICE Docs offer support for plugins allowing you to add specific features 
 * **RAM**: 4 GB or more
 * **CPU**: dual-core 2 GHz or higher
 * **Swap**: at least 2 GB
-* **HDD**: at least 2 GB of free space
+* **HDD**: at least 5 GB of free space for the image, plus the space for your documents. An update needs room for both images
 * **Distribution**: 64-bit Red Hat, CentOS or other compatible distribution with kernel version 3.8 or later, 64-bit Debian, Ubuntu or other compatible distribution with kernel version 3.8 or later
 * **Docker**: version 23.0 or later
 
@@ -79,15 +79,29 @@ Use this command if you wish to install ONLYOFFICE Document Server separately. T
         sudo docker exec <CONTAINER> documentserver-jwt-status.sh
         sudo docker cp <CONTAINER>:/etc/letsencrypt ./letsencrypt
 
-3. Save the open documents, this may take a long time, and stop the old container.
+3. Save the open documents. First check that the server is healthy, and go on only if this prints `true`:
 
-        sudo docker exec <CONTAINER> documentserver-prepare4shutdown.sh && sudo docker stop -t 60 <CONTAINER>
+        sudo docker exec <CONTAINER> curl -s --noproxy 127.0.0.1 --max-time 30 http://127.0.0.1:8000/healthcheck
+
+   Then disconnect the editors and wait for the saves. This may take a long time and must print `true` too:
+
+        sudo docker exec <CONTAINER> curl -s --noproxy 127.0.0.1 --max-time 2100 -X PUT http://127.0.0.1:8000/internal/cluster/inactive
+
+   Since version 10.0.0 also check the report of the documents that were not saved earlier: it must contain `"clean":true`.
+
+        sudo docker exec <CONTAINER> curl -s --noproxy 127.0.0.1 http://127.0.0.1:8000/internal/cluster/inactive
+
+   If one of the checks fails, some documents may be not saved: find the reason in the logs and repeat the step.
+
+   Then stop the old container.
+
+        sudo docker stop -t 60 <CONTAINER>
 
 4. Start the new container under another name, with the same `docker run` options as the old one and `--volumes-from <CONTAINER>`: it takes over all volumes of the old container, also those that you did not mount yourself. When it works, remove the old one with `sudo docker rm <CONTAINER>`.
 
-With Docker Compose first select the file of the Enterprise or Developer Edition, for example `export COMPOSE_FILE=docker-compose.enterprise.yml`: without it the commands start the Community Edition. To update from version 10.0.4 or earlier, follow "Upgrading from the previous Compose files" in [Installing ONLYOFFICE Document Server using Docker Compose](#installing-onlyoffice-document-server-using-docker-compose). Later versions keep the data in named volumes, and one command does the update:
+With Docker Compose first select the file of the Enterprise or Developer Edition, for example `export COMPOSE_FILE=docker-compose.enterprise.yml`: without it the commands start the Community Edition. To update from version 10.0.4 or earlier, follow "Upgrading from the previous Compose files" in [Installing ONLYOFFICE Document Server using Docker Compose](#installing-onlyoffice-document-server-using-docker-compose). Later versions keep the data in named volumes. Run `docker compose pull`, save the open documents as in step 3 with `onlyoffice-documentserver` as the container name, then recreate the container:
 
-    docker compose pull && docker compose exec onlyoffice-documentserver documentserver-prepare4shutdown.sh && docker compose stop && docker compose up -d
+    docker compose stop && docker compose up -d
 
 ## Stopping Docker Container
 
@@ -98,9 +112,7 @@ Give the container a longer stop timeout:
 * `--stop-timeout 60` in `docker run`, or `docker stop -t 60 <CONTAINER>`;
 * `stop_grace_period: 60s` in Docker Compose (the compose files of this repository set it).
 
-With many documents open, 60 seconds may not be enough. Save them before you stop such a container, and wait until the command finishes (it may take a long time):
-
-    sudo docker exec <CONTAINER> documentserver-prepare4shutdown
+With many documents open, 60 seconds may not be enough. Save them before you stop such a container, as in step 3 of [Updating Docker Container](#updating-docker-container).
 
 ## Configuring Docker Image
 
@@ -346,7 +358,7 @@ docker compose -f docker-compose.developer.yml up -d
 
 The Enterprise and Developer Compose files have no default passwords: set `DB_PWD`, `RABBITMQ_PASSWORD` (URL-safe, for example `openssl rand -hex 16`) and `REDIS_SERVER_PASS` in the shell or in an `.env` file next to the Compose file, also for `docker compose down`. An existing `postgresql_data` volume keeps the password it was created with, so set `DB_PWD=onlyoffice` (the previous default) or your earlier value for it.
 
-**Switching the edition.** All three Compose files use the same named volumes (`onlyoffice_data`, `onlyoffice_logs`, `onlyoffice_cache`, `onlyoffice_example_files` and `onlyoffice_letsencrypt`, prefixed with the Compose project name), so running another edition file from the same directory (for example `docker-compose.enterprise.yml` after `docker-compose.yml`) keeps the certificates (including the Let's Encrypt ones), the JWT and secure link secrets and the documents cache. The bundled PostgreSQL of the Enterprise and Developer editions keeps its data in `postgresql_data`; its password is taken from `DB_PWD` and is applied only when this volume is created. A different edition has a different `docservice` build, so the next start is handled as an upgrade (see `DS_DB_UPGRADE` for a start without the `Data` volume). Use another directory or project name to run two editions side by side.
+**Switching the edition.** Before you switch, save the open documents as in step 3 of [Updating Docker Container](#updating-docker-container). All three Compose files use the same named volumes (`onlyoffice_data`, `onlyoffice_logs`, `onlyoffice_cache`, `onlyoffice_example_files` and `onlyoffice_letsencrypt`, prefixed with the Compose project name), so running another edition file from the same directory (for example `docker-compose.enterprise.yml` after `docker-compose.yml`) keeps the certificates (including the Let's Encrypt ones), the JWT and secure link secrets and the documents cache. The bundled PostgreSQL of the Enterprise and Developer editions keeps its data in `postgresql_data`; its password is taken from `DB_PWD` and is applied only when this volume is created. A different edition has a different `docservice` build, so the next start is handled as an upgrade (see `DS_DB_UPGRADE` for a start without the `Data` volume). To run two editions side by side, use another directory or project name and also change the `container_name` values and the published ports in one of the Compose files, as all three use the same ones.
 
 **Upgrading from the previous Compose files.** The Compose files now use named volumes (`onlyoffice_*`, prefixed with the Compose project name) instead of anonymous ones, and the old anonymous volumes are not reused. To keep the data, get the new Compose files (`git pull`) and copy the old volumes into the new ones before recreating the container. For the Enterprise and Developer Editions set `COMPOSE_FILE` first, see [Updating Docker Container](#updating-docker-container).
 
@@ -356,10 +368,10 @@ Up to version 10.0.4 the generated JWT secret is not on a volume. If you use it,
 docker exec onlyoffice-documentserver documentserver-jwt-status.sh
 ```
 
-Pull the new image, save the open documents and stop the container, so that nothing changes during the copy. Then find the old volumes and copy them:
+Run `docker compose pull` and save the open documents as in step 3 of [Updating Docker Container](#updating-docker-container). Then stop the container, so that nothing changes during the copy, find the old volumes and copy them:
 
 ```bash
-docker compose pull && docker exec onlyoffice-documentserver documentserver-prepare4shutdown.sh && docker stop -t 60 onlyoffice-documentserver
+docker stop -t 60 onlyoffice-documentserver
 docker inspect onlyoffice-documentserver --format '{{range .Mounts}}{{.Name}} {{.Destination}}{{println}}{{end}}'
 docker volume create <project>_onlyoffice_data
 docker run --rm -v <old_volume_name>:/from -v <project>_onlyoffice_data:/to alpine cp -a /from/. /to/
@@ -419,13 +431,7 @@ The known Docker issue with ONLYOFFICE Document Server with rpm-based distributi
 
 ### Document Server usage issues
 
-Due to the operational characteristic, **Document Server** saves a document only after the document has been closed by all the users who edited it. To avoid data loss, you must forcefully disconnect the **Document Server** users when you need to stop **Document Server** in cases of the application update, server reboot etc. To do that, execute the following script on the server where **Document Server** is installed:
-
-```
-sudo docker exec <CONTAINER> documentserver-prepare4shutdown
-```
-
-Please note, that both executing the script and disconnecting users may take a long time (up to 5 minutes). A plain stop of the container also saves the open documents if its stop timeout is long enough, see [Stopping Docker Container](#stopping-docker-container).
+Due to the operational characteristic, **Document Server** saves a document only after the document has been closed by all the users who edited it. To avoid data loss, you must forcefully disconnect the **Document Server** users when you need to stop **Document Server** in cases of the application update, server reboot etc. To do that, follow step 3 of [Updating Docker Container](#updating-docker-container). A plain stop of the container also saves the open documents if its stop timeout is long enough, see [Stopping Docker Container](#stopping-docker-container).
 
 ## Project Information
 
