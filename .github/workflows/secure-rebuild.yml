@@ -242,9 +242,14 @@ jobs:
             DOCKERFILE="Dockerfile"
           fi
 
+          # Keep the compression of the release: tags before 10.1 set no output in the bake file and stay gzip.
+          IMAGE_OUTPUT="$(docker buildx bake -f docker-bake.hcl --print documentserver |
+            jq -r '.target.documentserver.output[0] // {type: "image"} | to_entries | map("\(.key)=\(.value)") | join(",")')"
+
           echo "Patched image: ${PATCHED_IMAGE}"
           echo "Package version: ${PACKAGE_VERSION}"
           echo "Dockerfile:      ${DOCKERFILE}"
+          echo "Image output:    ${IMAGE_OUTPUT}"
 
           docker buildx build \
             --platform "linux/amd64,linux/arm64" \
@@ -259,6 +264,7 @@ jobs:
             --metadata-file metadata.json \
             --pull \
             --no-cache \
+            --output "${IMAGE_OUTPUT}" \
             --push \
             .
 

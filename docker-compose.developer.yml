@@ -5,6 +5,7 @@ services:
       dockerfile: Dockerfile.enterprise
       args:
         - PRODUCT_EDITION=-de
+    # Needs Docker 23.0 or later, check yours: docker version --format '{{.Server.Version}}'
     image: onlyoffice/documentserver-de:${TAG:-latest}
     container_name: onlyoffice-documentserver
     depends_on:

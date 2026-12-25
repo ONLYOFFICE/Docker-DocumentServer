@@ -2,6 +2,7 @@
 * [Functionality](#functionality)
 * [Recommended System Requirements](#recommended-system-requirements)
 * [Running Docker Image](#running-docker-image)
+* [Updating Docker Container](#updating-docker-container)
 * [Stopping Docker Container](#stopping-docker-container)
 * [Configuring Docker Image](#configuring-docker-image)
     - [Storing Data](#storing-data)
@@ -29,7 +30,7 @@ Starting from version 6.0, Document Server is distributed as ONLYOFFICE Docs. It
 
 ONLYOFFICE Docs can be used as a part of [ONLYOFFICE DocSpace](https://www.onlyoffice.com/docspace.aspx) and ONLYOFFICE Workspace, or with [third-party sync&share solutions](https://www.onlyoffice.com/all-connectors.aspx) (e.g. Odoo, Moodle, Nextcloud, ownCloud, Seafile, etc.) to enable collaborative editing within their interface.
 
-***Important*** Please update `docker-engine` to latest version (`20.10.21` as of writing this doc) before using it. We use `ubuntu:24.04` as base image and older versions of docker have compatibility problems with it
+***Important*** Since version 10.1 the image needs Docker Engine 23.0 or later. Check your version with `docker version --format '{{.Server.Version}}'` before you install or update; on an older one the pull fails, see [Docker Issues](#docker-issues).
 
 ## Functionality ##
 
@@ -59,13 +60,21 @@ ONLYOFFICE Docs offer support for plugins allowing you to add specific features 
 * **Swap**: at least 2 GB
 * **HDD**: at least 2 GB of free space
 * **Distribution**: 64-bit Red Hat, CentOS or other compatible distribution with kernel version 3.8 or later, 64-bit Debian, Ubuntu or other compatible distribution with kernel version 3.8 or later
-* **Docker**: version 1.9.0 or later
+* **Docker**: version 23.0 or later
 
 ## Running Docker Image
 
     sudo docker run -i -t -d -p 80:80 --stop-timeout 60 onlyoffice/documentserver
 
 Use this command if you wish to install ONLYOFFICE Document Server separately. To install ONLYOFFICE Document Server integrated with Community and Mail Servers, refer to the corresponding instructions below.
+
+## Updating Docker Container
+
+Pull the new image before you remove the old container. If the pull fails, the old container keeps running:
+
+    sudo docker pull onlyoffice/documentserver && sudo docker stop -t 60 <CONTAINER> && sudo docker rm <CONTAINER>
+
+Then start the new container with the same `docker run` options and volumes as the old one. With Docker Compose run `docker compose pull && docker compose up -d`.
 
 ## Stopping Docker Container
 
@@ -371,6 +380,8 @@ For more information, visit the official [Docker manual site](https://docs.docke
 ### Docker Issues
 
 As a relatively new project Docker is being worked on and actively developed by its community. So it's recommended to use the latest version of Docker, because the issues that you encounter might have already been fixed with a newer Docker release.
+
+**The image is not pulled: `failed to register layer: ... archive/tar: invalid tar header`.** The image layers are compressed with zstd, which Docker Engine before 23.0 cannot unpack. Some distributions ship such a version, for example `docker.io` 20.10 in Debian 11 and 12. [Install the current version](https://docs.docker.com/engine/install/) from the Docker repository; the containers and volumes stay, but the containers stop during the update.
 
 The known Docker issue with ONLYOFFICE Document Server with rpm-based distributives is that sometimes the processes fail to start inside Docker container. Fedora and RHEL/CentOS users should try disabling SELinux with setenforce 0. If it fixes the issue then you can either stick with SELinux disabled which is not recommended by Red Hat, or switch to using Ubuntu.
 
