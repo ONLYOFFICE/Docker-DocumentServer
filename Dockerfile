@@ -53,6 +53,7 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     { [ ! -f /etc/$COMPANY_NAME/documentserver-example/local.json ] || /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver-example/local.json -e "this.server ||= {}; this.server.token ||= {}; this.server.token.secret = ''"; } && \
     rm -f /etc/nginx/sites-enabled/default && \
     hardlink --ignore-time /var/www/$COMPANY_NAME/documentserver/server/FileConverter/bin/cmap.bin /var/www/$COMPANY_NAME/documentserver/sdkjs/pdf/src/engine/cmap.bin && \
+    { [ /var/www/$COMPANY_NAME/documentserver/server/FileConverter/bin/cmap.bin -ef /var/www/$COMPANY_NAME/documentserver/sdkjs/pdf/src/engine/cmap.bin ] || echo 'WARNING: the two copies of cmap.bin are not hard linked'; } && \
     sed -i "s/COMPANY_NAME/${COMPANY_NAME}/g" /etc/supervisor/conf.d/*.conf && \
     [ "$(find /usr/share/fonts/truetype/msttcorefonts -maxdepth 1 -type f -iname '*.ttf' | wc -l)" -ge 30 ] || \
         { echo 'msttcorefonts failed to download'; exit 1; } && \

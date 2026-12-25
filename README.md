@@ -348,7 +348,7 @@ The Enterprise and Developer Compose files have no default passwords: set `DB_PW
 
 **Switching the edition.** All three Compose files use the same named volumes (`onlyoffice_data`, `onlyoffice_logs`, `onlyoffice_cache`, `onlyoffice_example_files` and `onlyoffice_letsencrypt`, prefixed with the Compose project name), so running another edition file from the same directory (for example `docker-compose.enterprise.yml` after `docker-compose.yml`) keeps the certificates (including the Let's Encrypt ones), the JWT and secure link secrets and the documents cache. The bundled PostgreSQL of the Enterprise and Developer editions keeps its data in `postgresql_data`; its password is taken from `DB_PWD` and is applied only when this volume is created. A different edition has a different `docservice` build, so the next start is handled as an upgrade (see `DS_DB_UPGRADE` for a start without the `Data` volume). Use another directory or project name to run two editions side by side.
 
-**Upgrading from the previous Compose files.** The Compose files now use named volumes (`onlyoffice_*`, prefixed with the Compose project name) instead of anonymous ones, and the old anonymous volumes are not reused. To keep the data, copy them into the new ones before recreating the container. For the Enterprise and Developer Editions set `COMPOSE_FILE` first, see [Updating Docker Container](#updating-docker-container).
+**Upgrading from the previous Compose files.** The Compose files now use named volumes (`onlyoffice_*`, prefixed with the Compose project name) instead of anonymous ones, and the old anonymous volumes are not reused. To keep the data, get the new Compose files (`git pull`) and copy the old volumes into the new ones before recreating the container. For the Enterprise and Developer Editions set `COMPOSE_FILE` first, see [Updating Docker Container](#updating-docker-container).
 
 Up to version 10.0.4 the generated JWT secret is not on a volume. If you use it, print it and set it as `JWT_SECRET` in the Compose file:
 
@@ -359,8 +359,7 @@ docker exec onlyoffice-documentserver documentserver-jwt-status.sh
 Pull the new image, save the open documents and stop the container, so that nothing changes during the copy. Then find the old volumes and copy them:
 
 ```bash
-docker compose pull
-docker exec onlyoffice-documentserver documentserver-prepare4shutdown.sh && docker stop -t 60 onlyoffice-documentserver
+docker compose pull && docker exec onlyoffice-documentserver documentserver-prepare4shutdown.sh && docker stop -t 60 onlyoffice-documentserver
 docker inspect onlyoffice-documentserver --format '{{range .Mounts}}{{.Name}} {{.Destination}}{{println}}{{end}}'
 docker volume create <project>_onlyoffice_data
 docker run --rm -v <old_volume_name>:/from -v <project>_onlyoffice_data:/to alpine cp -a /from/. /to/
