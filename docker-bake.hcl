@@ -35,7 +35,8 @@ target "documentserver" {
     tags = [
            "docker.io/${COMPANY_NAME}/${PREFIX_NAME}${PRODUCT_NAME}${PRODUCT_EDITION}:${TAG}"
            ]
-    platforms = ["${PLATFORM}"]
+    # One platform or a comma-separated list
+    platforms = split(",", PLATFORM)
     # The package base URL is a secret read from the PACKAGE_BASEURL environment variable, so it is not recorded in the provenance.
     secret = ["id=package_baseurl,env=PACKAGE_BASEURL"]
     args = {

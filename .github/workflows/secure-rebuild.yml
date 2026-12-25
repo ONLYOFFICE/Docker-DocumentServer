@@ -234,33 +234,50 @@ jobs:
           # source_tag = 9.4.1.15 → PRODUCT_VERSION=9.4.1  BUILD_NUMBER=15
           PACKAGE_VERSION="${SOURCE_TAG%.*}"
 
-          # Enterprise editions build from Dockerfile.enterprise when it exists
-          # in the checked-out tag (introduced in v10). Otherwise use the default.
-          if { [ "${EDITION}" = "-ee" ] || [ "${EDITION}" = "-de" ]; } && [ -f "Dockerfile.enterprise" ]; then
-            DOCKERFILE="Dockerfile.enterprise"
-          else
-            DOCKERFILE="Dockerfile"
-          fi
-
-          echo "Patched image: ${PATCHED_IMAGE}"
+          echo "Patched image:   ${PATCHED_IMAGE}"
           echo "Package version: ${PACKAGE_VERSION}"
-          echo "Dockerfile:      ${DOCKERFILE}"
 
-          docker buildx build \
-            --platform "linux/amd64,linux/arm64" \
-            --build-arg "COMPANY_NAME=${COMPANY_NAME}" \
-            --build-arg "PRODUCT_NAME=${PRODUCT_NAME}" \
-            --build-arg "PRODUCT_EDITION=${EDITION}" \
-            --build-arg "PACKAGE_VERSION=${PACKAGE_VERSION}" \
-            --tag "${PATCHED_IMAGE}" \
-            --sbom=true \
-            --provenance=mode=max \
-            --file "${DOCKERFILE}" \
-            --metadata-file metadata.json \
-            --pull \
-            --no-cache \
-            --push \
-            .
+          # The tag's own script knows how to build that release. Releases made
+          # before the script existed are built with the command below, which
+          # must stay compatible with them.
+          BUILD_SCRIPT=".github/scripts/build-image.sh"
+          if [ -f "${BUILD_SCRIPT}" ]; then
+            echo "Build command:   ${BUILD_SCRIPT} from v${SOURCE_TAG}"
+
+            PRODUCT_EDITION="${EDITION}" \
+            PACKAGE_VERSION="${PACKAGE_VERSION}" \
+            PREFIX_NAME="4testing-" \
+            TAG="${SOURCE_TAG}-secure" \
+            PLATFORM="linux/amd64,linux/arm64" \
+            NO_CACHE=true \
+              bash "${BUILD_SCRIPT}"
+          else
+            # Enterprise editions build from Dockerfile.enterprise when it exists
+            # in the checked-out tag (introduced in v10). Otherwise use the default.
+            if { [ "${EDITION}" = "-ee" ] || [ "${EDITION}" = "-de" ]; } && [ -f "Dockerfile.enterprise" ]; then
+              DOCKERFILE="Dockerfile.enterprise"
+            else
+              DOCKERFILE="Dockerfile"
+            fi
+
+            echo "Build command:   built-in, ${DOCKERFILE}"
+
+            docker buildx build \
+              --platform "linux/amd64,linux/arm64" \
+              --build-arg "COMPANY_NAME=${COMPANY_NAME}" \
+              --build-arg "PRODUCT_NAME=${PRODUCT_NAME}" \
+              --build-arg "PRODUCT_EDITION=${EDITION}" \
+              --build-arg "PACKAGE_VERSION=${PACKAGE_VERSION}" \
+              --tag "${PATCHED_IMAGE}" \
+              --sbom=true \
+              --provenance=mode=max \
+              --file "${DOCKERFILE}" \
+              --metadata-file metadata.json \
+              --pull \
+              --no-cache \
+              --push \
+              .
+          fi
 
           echo "patched_image=${PATCHED_IMAGE}" >> "${GITHUB_OUTPUT}"
 
