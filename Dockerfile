@@ -4,11 +4,12 @@ LABEL maintainer="Ascensio System SIA <support@onlyoffice.com>"
 
 ENV LC_ALL=en_US.UTF-8 LANGUAGE=en_US:en DEBIAN_FRONTEND=noninteractive
 
-# Install base OS dependencies: locale, cron, supervisor, network tools.
+# Install base OS dependencies: locale, cron, supervisor, network tools. The standalone systemd tools satisfy cron without the whole systemd.
 RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && \
     apt-get -y update && apt-get -yq install --no-install-recommends \
-        $(: tools) ca-certificates curl gnupg locales sudo cron certbot python3-certbot-nginx netcat-openbsd supervisor && \
-    locale-gen ${LC_ALL} && rm -rf /var/lib/apt/lists/*
+        $(: tools) ca-certificates curl locales sudo cron certbot python3-certbot-nginx netcat-openbsd supervisor \
+        $(: for cron) systemd-standalone-sysusers systemd-standalone-tmpfiles && \
+    locale-gen ${LC_ALL} && rm -rf /usr/share/i18n/charmaps /usr/share/i18n/locales /var/lib/apt/lists/*
 
 ARG COMPANY_NAME=onlyoffice
 ARG PRODUCT_NAME=documentserver
@@ -34,8 +35,8 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VERSION:+_$PACKAGE_VERSION}_${TARGETARCH:-$(dpkg --print-architecture)}.deb" && \
     test -z "$PRODUCT_EDITION" || { echo "ERROR: PRODUCT_EDITION is set - community package requires an empty edition suffix"; exit 1; } && \
     curl -fsSLo /tmp/$PACKAGE_FILE "$PACKAGE_BASEURL/$PACKAGE_FILE" && \
-    curl -fsSL https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE | gpg --batch --yes --dearmor -o /usr/share/keyrings/onlyoffice.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/onlyoffice.gpg] https://download.onlyoffice.com/repo/debian squeeze main" > /etc/apt/sources.list.d/onlyoffice.list && \
+    curl -fsSLo /usr/share/keyrings/onlyoffice.asc https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE && \
+    echo "deb [signed-by=/usr/share/keyrings/onlyoffice.asc] https://download.onlyoffice.com/repo/debian squeeze main" > /etc/apt/sources.list.d/onlyoffice.list && \
     echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections && \
     apt-get -y update && \
     if [ -z "$PACKAGE_SHA256" ] && [ "$PACKAGE_BASEURL" = "$DEFAULT_PACKAGE_BASEURL" ]; then \
@@ -51,6 +52,7 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver/local.json -e "this.services ||= {}; this.services.CoAuthoring ||= {}; this.services.CoAuthoring.secret ||= {}; ['inbox', 'outbox', 'session'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; this.services.CoAuthoring.secret[name].string = ''; })" && \
     { [ ! -f /etc/$COMPANY_NAME/documentserver-example/local.json ] || /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver-example/local.json -e "this.server ||= {}; this.server.token ||= {}; this.server.token.secret = ''"; } && \
     rm -f /etc/nginx/sites-enabled/default && \
+    hardlink --ignore-time /var/www/$COMPANY_NAME/documentserver/server/FileConverter/bin/cmap.bin /var/www/$COMPANY_NAME/documentserver/sdkjs/pdf/src/engine/cmap.bin && \
     sed -i "s/COMPANY_NAME/${COMPANY_NAME}/g" /etc/supervisor/conf.d/*.conf && \
     [ "$(find /usr/share/fonts/truetype/msttcorefonts -maxdepth 1 -type f -iname '*.ttf' | wc -l)" -ge 30 ] || \
         { echo 'msttcorefonts failed to download'; exit 1; } && \

@@ -5,17 +5,21 @@ LABEL maintainer="Ascensio System SIA <support@onlyoffice.com>"
 ARG PG_VERSION=16
 ENV LC_ALL=en_US.UTF-8 LANGUAGE=en_US:en DEBIAN_FRONTEND=noninteractive PG_VERSION=$PG_VERSION
 
-# Install base OS dependencies: locale, cron, supervisor, network tools.
+# Install base OS dependencies: locale, cron, supervisor, network tools. The standalone systemd tools satisfy cron without the whole systemd.
 RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && \
     apt-get -y update && apt-get -yq install --no-install-recommends \
-        $(: tools) ca-certificates curl gnupg locales sudo cron certbot python3-certbot-nginx netcat-openbsd supervisor && \
-    locale-gen ${LC_ALL} && rm -rf /var/lib/apt/lists/*
+        $(: tools) ca-certificates curl locales sudo cron certbot python3-certbot-nginx netcat-openbsd supervisor \
+        $(: for cron) systemd-standalone-sysusers systemd-standalone-tmpfiles && \
+    locale-gen ${LC_ALL} && rm -rf /usr/share/i18n/charmaps /usr/share/i18n/locales /var/lib/apt/lists/*
 
 # Install bundled database engines and clients: PostgreSQL, Redis, RabbitMQ, MySQL, MSSQL, Oracle.
 # The ssl-cert snakeoil pair (and its hash link) made by the PostgreSQL install is dropped, as every container would share its key; the entrypoint makes one per container.
-RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --batch --yes --dearmor -o /usr/share/keyrings/microsoft-prod.gpg && \
+# dpkg skips the PostgreSQL JIT (LLVM; without it PostgreSQL runs with JIT off) and the MySQL tools other than mysql; the config stays, so a later upgrade in the image does not bring them back.
+RUN printf 'path-exclude=%s\n' '/usr/lib/*/libLLVM*' '/usr/lib/postgresql/*/lib/llvmjit*' '/usr/lib/postgresql/*/lib/bitcode/*' \
+        '/usr/bin/mysql?*' '/usr/bin/myisam_ftdump' > /etc/dpkg/dpkg.cfg.d/slim-image && \
+    curl -fsSLo /usr/share/keyrings/microsoft-prod.asc https://packages.microsoft.com/keys/microsoft.asc && \
     curl -fsSLo /etc/apt/sources.list.d/mssql-release.list "https://packages.microsoft.com/config/ubuntu/24.04/prod.list" && \
-    sed -Ei 's/ ?signed-by=[^]]*//; s#^deb \[([^]]*)\]#deb [\1 signed-by=/usr/share/keyrings/microsoft-prod.gpg]#' /etc/apt/sources.list.d/mssql-release.list && \
+    sed -Ei 's/ ?signed-by=[^]]*//; s#^deb \[([^]]*)\]#deb [\1 signed-by=/usr/share/keyrings/microsoft-prod.asc]#' /etc/apt/sources.list.d/mssql-release.list && \
     apt-get -y update && ACCEPT_EULA=Y apt-get -yq install --no-install-recommends \
         $(: databases)          postgresql redis-server rabbitmq-server \
         $(: mysql client)       mysql-client \
@@ -31,15 +35,13 @@ RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --batch -
     ORACLE_VER="23.7.0.25.01" ORACLE_DIR="23_7" && \
     ARCH=$(dpkg --print-architecture | sed 's/amd64/x64/') && \
     case "$ARCH" in \
-        x64)   IC_PKG="basiclite" \
-               BASICLITE_SHA256="5b20c56304b96067afb851c64de7cbdb1233775668748f40197b6b9f9ac459c7" \
+        x64)   BASICLITE_SHA256="5b20c56304b96067afb851c64de7cbdb1233775668748f40197b6b9f9ac459c7" \
                SQLPLUS_SHA256="0e41ac407c4a51cb8e2754e698c8a9b04f631176c8537668c1803e114b578222" ;; \
-        arm64) IC_PKG="basic" \
-               BASICLITE_SHA256="6a262e1eb61c3268ac9a7049ad29753136df3e4841aa8f827398754b188d3c49" \
+        arm64) BASICLITE_SHA256="0be2d83f7401322a886d2c1ad5fe103164651da16571f8cc9bd6db836c4028d3" \
                SQLPLUS_SHA256="23f36302a439966f3f3b5922687a2ea25ff0587fdce6d5e19c680d89cf6aa2c8" ;; \
         *) echo "ERROR: Oracle InstantClient ${ORACLE_VER} is not available for arch $ARCH" >&2; exit 1 ;; \
     esac && { \
-    curl -fsSLo client.zip  "${ORACLE_URL}/instantclient-${IC_PKG}-linux.${ARCH}-${ORACLE_VER}.zip" & \
+    curl -fsSLo client.zip  "${ORACLE_URL}/instantclient-basiclite-linux.${ARCH}-${ORACLE_VER}.zip" & \
     curl -fsSLo sqlplus.zip "${ORACLE_URL}/instantclient-sqlplus-linux.${ARCH}-${ORACLE_VER}.zip" & \
     wait; } && \
     echo "${BASICLITE_SHA256}  client.zip"  | sha256sum -c - && \
@@ -78,8 +80,8 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     PACKAGE_FILE="${COMPANY_NAME}-${PRODUCT_NAME}${PRODUCT_EDITION}${PACKAGE_VERSION:+_$PACKAGE_VERSION}_${TARGETARCH:-$(dpkg --print-architecture)}.deb" && \
     test -n "$PRODUCT_EDITION" || { echo "ERROR: PRODUCT_EDITION is empty - enterprise package requires a non-CE edition suffix"; exit 1; } && \
     curl -fsSLo /tmp/$PACKAGE_FILE "$PACKAGE_BASEURL/$PACKAGE_FILE" && \
-    curl -fsSL https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE | gpg --batch --yes --dearmor -o /usr/share/keyrings/onlyoffice.gpg && \
-    echo "deb [signed-by=/usr/share/keyrings/onlyoffice.gpg] https://download.onlyoffice.com/repo/debian squeeze main" > /etc/apt/sources.list.d/onlyoffice.list && \
+    curl -fsSLo /usr/share/keyrings/onlyoffice.asc https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE && \
+    echo "deb [signed-by=/usr/share/keyrings/onlyoffice.asc] https://download.onlyoffice.com/repo/debian squeeze main" > /etc/apt/sources.list.d/onlyoffice.list && \
     echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections && \
     apt-get -y update && \
     if [ -z "$PACKAGE_SHA256" ] && [ "$PACKAGE_BASEURL" = "$DEFAULT_PACKAGE_BASEURL" ]; then \
@@ -99,6 +101,7 @@ RUN --mount=type=secret,id=package_baseurl,env=PACKAGE_BASEURL_SECRET \
     /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver/local.json -e "this.services ||= {}; this.services.CoAuthoring ||= {}; this.services.CoAuthoring.secret ||= {}; ['inbox', 'outbox', 'session'].forEach(name => { this.services.CoAuthoring.secret[name] ||= {}; this.services.CoAuthoring.secret[name].string = ''; })" && \
     { [ ! -f /etc/$COMPANY_NAME/documentserver-example/local.json ] || /var/www/$COMPANY_NAME/documentserver/npm/json -q -I -f /etc/$COMPANY_NAME/documentserver-example/local.json -e "this.server ||= {}; this.server.token ||= {}; this.server.token.secret = ''"; } && \
     rm -f /etc/nginx/sites-enabled/default && \
+    hardlink --ignore-time /var/www/$COMPANY_NAME/documentserver/server/FileConverter/bin/cmap.bin /var/www/$COMPANY_NAME/documentserver/sdkjs/pdf/src/engine/cmap.bin && \
     sudo -u postgres psql \
         -c "DROP DATABASE $ONLYOFFICE_VALUE;" \
         -c "DROP ROLE $ONLYOFFICE_VALUE;" && \
