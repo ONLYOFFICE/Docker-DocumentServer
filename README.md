@@ -85,7 +85,7 @@ Use this command if you wish to install ONLYOFFICE Document Server separately. T
 
 4. Start the new container under another name, with the same `docker run` options as the old one and `--volumes-from <CONTAINER>`: it takes over all volumes of the old container, also those that you did not mount yourself. When it works, remove the old one with `sudo docker rm <CONTAINER>`.
 
-With Docker Compose the volumes stay. After step 2, if it applies to you, one command does the rest:
+With Docker Compose the named volumes stay, and one command does the update. To update from version 10.0.4 or earlier, first follow "Upgrading from the previous Compose files" in [Installing ONLYOFFICE Document Server using Docker Compose](#installing-onlyoffice-document-server-using-docker-compose). For the Enterprise and Developer Editions select your file, for example `export COMPOSE_FILE=docker-compose.enterprise.yml`, otherwise the command starts the Community Edition:
 
     docker compose pull && docker compose exec onlyoffice-documentserver documentserver-prepare4shutdown.sh && docker compose stop && docker compose up -d
 
@@ -356,7 +356,16 @@ docker volume create <project>_onlyoffice_data
 docker run --rm -v <old_volume_name>:/from -v <project>_onlyoffice_data:/to alpine cp -a /from/. /to/
 ```
 
-Repeat the copy for each destination (`/var/www/onlyoffice/Data`, `/var/log/onlyoffice`, the document cache, the example files and the anonymous `/usr/share/fonts` volume, which holds your custom fonts) with the matching new volume (the fonts volume stays anonymous in the new files, so mount the copied fonts with `-v` or keep the old volume), then run `docker compose up -d` again. The release marker lives in the `Data` volume, so a lost or not migrated `Data` volume means that the next start is treated as a first start and the database tables are not recreated. If the database schema must be upgraded together with the image, set `DS_DB_UPGRADE=true` for that start. The same applies to the bundled local PostgreSQL of the Enterprise and Developer editions when its data volume (`/var/lib/postgresql`) is kept but the `Data` volume is not.
+Up to version 10.0.4 the generated JWT secret and `/etc/letsencrypt` are not on a volume. If you use them, print the secret before recreating the container and set it as `JWT_SECRET` in the Compose file, and copy the certificates into their new volume:
+
+```bash
+docker exec onlyoffice-documentserver documentserver-jwt-status.sh
+docker cp onlyoffice-documentserver:/etc/letsencrypt ./letsencrypt
+docker volume create <project>_onlyoffice_letsencrypt
+docker run --rm -v "$PWD/letsencrypt:/from" -v <project>_onlyoffice_letsencrypt:/to alpine cp -a /from/. /to/
+```
+
+Repeat the copy of the volumes for each destination (`/var/www/onlyoffice/Data`, `/var/log/onlyoffice`, the document cache, the example files and the anonymous `/usr/share/fonts` volume, which holds your custom fonts) with the matching new volume (the fonts volume stays anonymous in the new files, so mount the copied fonts with `-v` or keep the old volume), then run `docker compose up -d` again. The release marker lives in the `Data` volume, so a lost or not migrated `Data` volume means that the next start is treated as a first start and the database tables are not recreated. If the database schema must be upgraded together with the image, set `DS_DB_UPGRADE=true` for that start. The same applies to the bundled local PostgreSQL of the Enterprise and Developer editions when its data volume (`/var/lib/postgresql`) is kept but the `Data` volume is not.
 
 ## Installing ONLYOFFICE Document Server as a part of ONLYOFFICE Workspace
 
@@ -396,7 +405,7 @@ As a relatively new project Docker is being worked on and actively developed by 
 
 **The image is not pulled: `failed to register layer: ... archive/tar: invalid tar header`.** The image layers are compressed with zstd, which Docker Engine before 23.0 cannot unpack. Some distributions ship such a version, for example `docker.io` 20.10 in Debian 11 and 12. [Install the current version](https://docs.docker.com/engine/install/) from the Docker repository. Before that save the open documents and stop the container (step 3 of [Updating Docker Container](#updating-docker-container)), after it run `sudo docker start <CONTAINER>`. This keeps the containers and volumes with the storage driver `overlay2`. Docker 25 and later does not start with `aufs`, `devicemapper` or `overlay`: check yours with `docker info --format '{{.Driver}}'`.
 
-**An image built on top of this one misses a MySQL tool, the JIT of PostgreSQL or the sources of the locales.** They are left out to keep the image small. Remove `/etc/dpkg/dpkg.cfg.d/slim-image` (Enterprise and Developer Editions) and reinstall the package, for example `apt-get install --reinstall mysql-client-8.0` or `locales`.
+**An image built on top of this one misses a MySQL tool, the JIT of PostgreSQL or the sources of the locales.** They are left out to keep the image small. Remove `/etc/dpkg/dpkg.cfg.d/slim-image` (Enterprise and Developer Editions), run `apt-get update` and reinstall the packages with `apt-get install -y --reinstall`: `mysql-client-8.0 mysql-client-core-8.0`, `postgresql-16 libllvm17t64` or `locales`.
 
 The known Docker issue with ONLYOFFICE Document Server with rpm-based distributives is that sometimes the processes fail to start inside Docker container. Fedora and RHEL/CentOS users should try disabling SELinux with setenforce 0. If it fixes the issue then you can either stick with SELinux disabled which is not recommended by Red Hat, or switch to using Ubuntu.
 
