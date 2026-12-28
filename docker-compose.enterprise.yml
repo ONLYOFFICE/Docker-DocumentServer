@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.enterprise
+    # Needs Docker 23.0 or later, check yours: docker version --format '{{.Server.Version}}'
     image: onlyoffice/documentserver-ee:${TAG:-latest}
     container_name: onlyoffice-documentserver
     depends_on:

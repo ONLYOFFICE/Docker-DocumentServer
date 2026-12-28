@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    # Needs Docker 23.0 or later, check yours: docker version --format '{{.Server.Version}}'
     image: onlyoffice/documentserver:${TAG:-latest}
     container_name: onlyoffice-documentserver
     # JWT is enabled by default with a random secret kept in the Data volume; uncomment to set your own strong JWT_SECRET (or JWT_SECRET_FILE):

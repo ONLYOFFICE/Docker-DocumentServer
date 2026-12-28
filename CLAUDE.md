@@ -61,6 +61,8 @@ The `.deb` sha256 is taken from the signed apt repository for the default
 CI uses `docker buildx bake -f docker-bake.hcl documentserver` through
 `.github/scripts/build-image.sh`, with the variables set in
 `.github/workflows/4testing-build.yml`.
+The `output` of the bake target makes the layers zstd, so the image needs Docker 23.0 or later. `secure-rebuild.yml` builds a
+release with the script and the bake file of its tag, so releases before 10.1 stay gzip. A plain `docker build` is not affected.
 
 ## Key Patterns
 
